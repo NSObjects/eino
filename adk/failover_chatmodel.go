@@ -458,7 +458,10 @@ func typedConsumeStream[M MessageType](stream *schema.StreamReader[M]) (M, error
 			}
 			chunks = append(chunks, chunk)
 		}
-		msg, _ := schema.ConcatMessages(chunks)
+		msg, concatErr := schema.ConcatMessages(chunks)
+		if concatErr != nil {
+			return zero, concatErr
+		}
 		if msg != nil {
 			return any(msg).(M), nil
 		}
@@ -479,7 +482,10 @@ func typedConsumeStream[M MessageType](stream *schema.StreamReader[M]) (M, error
 			}
 			chunks = append(chunks, chunk)
 		}
-		msg, _ := schema.ConcatAgenticMessages(chunks)
+		msg, concatErr := schema.ConcatAgenticMessages(chunks)
+		if concatErr != nil {
+			return zero, concatErr
+		}
 		if msg != nil {
 			return any(msg).(M), nil
 		}

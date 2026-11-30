@@ -740,3 +740,100 @@ func agenticChunk(text string) *schema.AgenticMessage {
 		},
 	}
 }
+
+func TestTypedConsumeStreamPropagatesConcatError(t *testing.T) {
+	messages := []*schema.Message{schema.AssistantMessage("a", nil), schema.UserMessage("b")}
+	agentic := []*schema.AgenticMessage{{Role: schema.AgenticRoleTypeAssistant}, {Role: schema.AgenticRoleTypeUser}}
+	t.Run("message", func(t *testing.T) {
+		got, err := typedConsumeStream(schema.StreamReaderFromArray(messages))
+		require.ErrorContains(t, err, "different roles")
+		require.Nil(t, got)
+	})
+	t.Run("agentic", func(t *testing.T) {
+		got, err := typedConsumeStream(schema.StreamReaderFromArray(agentic))
+		require.ErrorContains(t, err, "different roles")
+		require.Nil(t, got)
+	})
+	t.Run("read error takes precedence", func(t *testing.T) {
+		readErr := errors.New("read failed")
+		got, err := typedConsumeStream(streamWithMidError(messages, readErr))
+		require.ErrorIs(t, err, readErr)
+		require.Nil(t, got)
+		r, w := schema.Pipe[*schema.AgenticMessage](3)
+		for _, msg := range agentic {
+			w.Send(msg, nil)
+		}
+		w.Send(nil, readErr)
+		w.Close()
+		agenticGot, err := typedConsumeStream(r)
+		require.ErrorIs(t, err, readErr)
+		require.Nil(t, agenticGot)
+	})
+}
+
+func TestFailoverReceivesStreamConcatError(t *testing.T) {
+	ctx := context.Background()
+	primary := newFakeChatModel(nil, func(context.Context, []*schema.Message, ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+		return schema.StreamReaderFromArray([]*schema.Message{schema.AssistantMessage("a", nil), schema.UserMessage("b")}), nil
+	})
+	fallback := newFakeChatModel(nil, func(context.Context, []*schema.Message, ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+		return schema.StreamReaderFromArray([]*schema.Message{schema.AssistantMessage("fallback", nil)}), nil
+	})
+	var policyCalls, selections int
+	cfg := &ModelFailoverConfig[*schema.Message]{
+		MaxRetries: 1,
+		ShouldFailover: func(_ context.Context, out *schema.Message, err error) bool {
+			policyCalls++
+			require.Nil(t, out)
+			require.ErrorContains(t, err, "different roles")
+			return true
+		},
+		GetFailoverModel: func(_ context.Context, fc *FailoverContext[*schema.Message]) (model.BaseChatModel, []*schema.Message, error) {
+			selections++
+			require.ErrorContains(t, fc.LastErr, "different roles")
+			return fallback, nil, nil
+		},
+	}
+	w := newFailoverModelWrapper[*schema.Message](&failoverProxyModel{}, cfg)
+	ctx = withTypedChatModelAgentExecCtx(ctx, &chatModelAgentExecCtx{failoverLastSuccessModel: primary})
+	stream, err := w.Stream(ctx, []*schema.Message{schema.UserMessage("hi")})
+	require.NoError(t, err)
+	msg, err := typedConsumeStream(stream)
+	require.NoError(t, err)
+	require.Equal(t, "fallback", msg.Content)
+	require.Equal(t, 1, policyCalls)
+	require.Equal(t, 1, selections)
+}
+
+func TestShouldRetryReceivesStreamConcatError(t *testing.T) {
+	var calls, policies int
+	m := newFakeChatModel(nil, func(context.Context, []*schema.Message, ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+		calls++
+		if calls == 1 {
+			return schema.StreamReaderFromArray([]*schema.Message{schema.AssistantMessage("a", nil), schema.UserMessage("b")}), nil
+		}
+		return schema.StreamReaderFromArray([]*schema.Message{schema.AssistantMessage("recovered", nil)}), nil
+	})
+	w := newTypedRetryModelWrapper[*schema.Message](m, &ModelRetryConfig{
+		MaxRetries:  1,
+		BackoffFunc: instantBackoff,
+		ShouldRetry: func(_ context.Context, rc *RetryContext) *RetryDecision {
+			policies++
+			if policies == 1 {
+				require.Nil(t, rc.OutputMessage)
+				require.ErrorContains(t, rc.Err, "different roles")
+				return &RetryDecision{Retry: true}
+			}
+			require.NoError(t, rc.Err)
+			require.Equal(t, "recovered", rc.OutputMessage.Content)
+			return &RetryDecision{}
+		},
+	})
+	stream, err := w.Stream(context.Background(), []*schema.Message{schema.UserMessage("hi")})
+	require.NoError(t, err)
+	msg, err := typedConsumeStream(stream)
+	require.NoError(t, err)
+	require.Equal(t, "recovered", msg.Content)
+	require.Equal(t, 2, calls)
+	require.Equal(t, 2, policies)
+}
