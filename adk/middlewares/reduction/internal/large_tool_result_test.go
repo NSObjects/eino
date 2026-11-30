@@ -606,3 +606,26 @@ func (f *failingBackend) Write(context.Context, *filesystem.WriteRequest) error 
 	}
 	return nil
 }
+
+func BenchmarkFormatToolMessage(b *testing.B) {
+	for _, size := range []int{1000, 100000, 10000000} {
+		b.Run(fmt.Sprintf("ASCII_%d", size), func(b *testing.B) {
+			input := strings.Repeat("a", size)
+			b.ReportAllocs()
+			b.SetBytes(int64(len(input)))
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				formatToolMessage(input)
+			}
+		})
+		b.Run(fmt.Sprintf("Unicode_%d", size), func(b *testing.B) {
+			input := strings.Repeat("你", size)
+			b.ReportAllocs()
+			b.SetBytes(int64(len(input)))
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				formatToolMessage(input)
+			}
+		})
+	}
+}
