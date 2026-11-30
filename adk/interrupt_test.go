@@ -22,6 +22,8 @@ import (
 	"encoding/gob"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -2341,4 +2343,40 @@ func TestStreamRetryThenToolInterruptCheckpoint(t *testing.T) {
 
 	// Verify the model was called twice (first call errored, second succeeded)
 	assert.Equal(t, int32(2), atomic.LoadInt32(&mdl.callCount), "model should be called exactly twice (1 failure + 1 retry)")
+}
+
+func TestRunnerCheckpointRoundTripsRegisteredSessionValues(t *testing.T) {
+	const childEnv = "EINO_TEST_SESSION_JSON_REGISTRATION"
+	if os.Getenv(childEnv) != "1" {
+		// Gob registrations are process-global and cannot be undone. Isolate
+		// the application-owned registrations from the rest of the test suite.
+		cmd := exec.Command(os.Args[0], "-test.run=^TestRunnerCheckpointRoundTripsRegisteredSessionValues$", "-test.count=1")
+		cmd.Env = append(os.Environ(), childEnv+"=1")
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", output)
+		return
+	}
+
+	schema.RegisterName[map[string]any]("test_adk_session_json_map")
+	schema.RegisterName[[]any]("test_adk_session_json_array")
+	values := map[string]any{
+		"session_id": "abc",
+		"context": map[string]any{
+			"active_host": "web",
+			"nested":      []any{map[string]any{"doc_id": "d-1"}, true, float64(2), nil},
+		},
+		"tags": []any{"alpha", float64(2)},
+	}
+	store := newMyStore()
+	runCtx := &runContext{Session: newRunSession()}
+	runCtx.Session.Values = values
+	ctx := setRunCtx(context.Background(), runCtx)
+
+	event := StatefulInterrupt(ctx, "interrupt", "payload")
+	require.NoError(t, runnerSaveCheckPointImpl(false, store, ctx, "checkpoint", &InterruptInfo{}, event.Action.internalInterrupted))
+	_, loaded, _, err := runnerLoadCheckPointImpl(store, context.Background(), "checkpoint")
+	require.NoError(t, err)
+	require.NotNil(t, loaded)
+	require.NotNil(t, loaded.Session)
+	assert.Equal(t, values, loaded.Session.Values)
 }

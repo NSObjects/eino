@@ -51,6 +51,11 @@ func getCommonOptions(base *options, opts ...AgentRunOption) *options {
 }
 
 // WithSessionValues sets session-scoped values for the agent run.
+// When using checkpoints, concrete types stored in v must be registered for
+// serialization if they are not already supported by encoding/gob. For example,
+// JSON-decoded objects and arrays can be registered at application startup via
+// schema.Register[map[string]any]() and schema.Register[[]any](). Register each
+// type only once, and keep existing custom registration names for compatibility.
 func WithSessionValues(v map[string]any) AgentRunOption {
 	return WrapImplSpecificOptFn(func(o *options) {
 		o.sessionValues = v
