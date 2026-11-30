@@ -164,3 +164,97 @@ func TestSummarizeProviderTimeoutStillRetries(t *testing.T) {
 	require.NotNil(t, state)
 	require.NoError(t, ctx.Err())
 }
+
+func TestSummarizeCancellationAtCallbacks(t *testing.T) {
+	for _, scenario := range []string{"retry policy", "primary failover policy", "fallback failover policy", "finalize", "callback"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			transient := errors.New("temporary provider failure")
+			primary := &cancellationTestModel[*schema.Message]{generate: func(context.Context) (*schema.Message, error) {
+				if scenario == "finalize" || scenario == "callback" {
+					return schema.AssistantMessage("summary", nil), nil
+				}
+				return nil, transient
+			}}
+			fallback := &cancellationTestModel[*schema.Message]{generate: func(context.Context) (*schema.Message, error) {
+				return nil, transient
+			}}
+			var backoffs, selections, finalizations, callbacks int
+			cfg := &Config{
+				Model:   primary,
+				Trigger: &TriggerCondition{ContextMessages: 1},
+				Finalize: func(_ context.Context, _ []*schema.Message, summary *schema.Message) ([]*schema.Message, error) {
+					finalizations++
+					if scenario == "finalize" {
+						cancel()
+					}
+					return []*schema.Message{summary}, nil
+				},
+				Callback: func(_ context.Context, _, _ adk.ChatModelAgentState) error {
+					callbacks++
+					if scenario == "callback" {
+						cancel()
+					}
+					return nil
+				},
+				Failover: &FailoverConfig{
+					MaxRetries: intPtr(2),
+					ShouldFailover: func(_ context.Context, _ *schema.Message, err error) bool {
+						if scenario == "primary failover policy" || (scenario == "fallback failover policy" && fallback.calls > 0) {
+							cancel()
+						}
+						return err != nil
+					},
+					BackoffFunc: func(context.Context, int, *schema.Message, error) time.Duration {
+						backoffs++
+						return 0
+					},
+					GetFailoverModel: func(context.Context, *FailoverContext) (model.BaseModel[*schema.Message], []*schema.Message, error) {
+						selections++
+						return fallback, []*schema.Message{schema.UserMessage("summarize")}, nil
+					},
+				},
+			}
+			if scenario == "retry policy" {
+				cfg.Retry = &RetryConfig{
+					MaxRetries: intPtr(2),
+					ShouldRetry: func(context.Context, *schema.Message, error) bool {
+						cancel()
+						return true
+					},
+					BackoffFunc: func(context.Context, int, *schema.Message, error) time.Duration {
+						backoffs++
+						return 0
+					},
+				}
+			}
+			mw, err := New(ctx, cfg)
+			require.NoError(t, err)
+			original := &adk.ChatModelAgentState{Messages: []*schema.Message{schema.UserMessage("first"), schema.UserMessage("second")}}
+			_, rewritten, err := mw.BeforeModelRewriteState(ctx, original, nil)
+			require.ErrorIs(t, err, context.Canceled)
+			require.Nil(t, rewritten)
+			require.Len(t, original.Messages, 2)
+			require.Equal(t, 1, primary.calls)
+			require.Zero(t, backoffs)
+			if scenario == "fallback failover policy" {
+				require.Equal(t, 1, selections)
+				require.Equal(t, 1, fallback.calls)
+			} else {
+				require.Zero(t, selections)
+				require.Zero(t, fallback.calls)
+			}
+			if scenario == "finalize" || scenario == "callback" {
+				require.Equal(t, 1, finalizations)
+			} else {
+				require.Zero(t, finalizations)
+			}
+			if scenario == "callback" {
+				require.Equal(t, 1, callbacks)
+			} else {
+				require.Zero(t, callbacks)
+			}
+		})
+	}
+}
