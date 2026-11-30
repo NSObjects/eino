@@ -52,6 +52,7 @@ type Config struct {
 	// For example: if parent ID is "doc_1" and we need 3 sub-document IDs, it might generate:
 	// ["doc_1_chunk_1", "doc_1_chunk_2", "doc_1_chunk_3"]
 	//
+	// Called once per distinct parent ID in first-seen order for each Store call.
 	// Parameters:
 	//   - ctx: context for the operation
 	//   - parentID: the ID of the parent document
@@ -120,42 +121,42 @@ func (p *parentIndexer) Store(ctx context.Context, docs []*schema.Document, opts
 	if len(subDocs) == 0 {
 		return nil, fmt.Errorf("doc transformer returned no documents")
 	}
-	currentID := subDocs[0].ID
-	startIdx := 0
+	// Group by parent ID while retaining the transformer's document order.
+	// Generate all IDs before changing documents, so a generator failure
+	// cannot leave earlier groups partially rewritten.
+	parentOrder := make([]string, 0)
+	groups := make(map[string][]int)
+	for i, subDoc := range subDocs {
+		if subDoc == nil {
+			return nil, fmt.Errorf("doc transformer returned nil document at index %d", i)
+		}
+		if _, exists := groups[subDoc.ID]; !exists {
+			parentOrder = append(parentOrder, subDoc.ID)
+		}
+		groups[subDoc.ID] = append(groups[subDoc.ID], i)
+	}
+
+	ids := make([]string, len(subDocs))
+	for _, parentID := range parentOrder {
+		indices := groups[parentID]
+		subIDs, genErr := p.subIDGenerator(ctx, parentID, len(indices))
+		if genErr != nil {
+			return nil, genErr
+		}
+		if len(subIDs) != len(indices) {
+			return nil, fmt.Errorf("generated sub IDs' num is unexpected")
+		}
+		for i, idx := range indices {
+			ids[idx] = subIDs[i]
+		}
+	}
+
 	for i, subDoc := range subDocs {
 		if subDoc.MetaData == nil {
 			subDoc.MetaData = make(map[string]any)
 		}
 		subDoc.MetaData[p.parentIDKey] = subDoc.ID
-
-		if subDoc.ID == currentID {
-			continue
-		}
-
-		// generate new doc id
-		subIDs, err_ := p.subIDGenerator(ctx, subDocs[startIdx].ID, i-startIdx)
-		if err_ != nil {
-			return nil, err_
-		}
-		if len(subIDs) != i-startIdx {
-			return nil, fmt.Errorf("generated sub IDs' num is unexpected")
-		}
-		for j := startIdx; j < i; j++ {
-			subDocs[j].ID = subIDs[j-startIdx]
-		}
-		startIdx = i
-		currentID = subDoc.ID
-	}
-	// generate new doc id
-	subIDs, err := p.subIDGenerator(ctx, subDocs[startIdx].ID, len(subDocs)-startIdx)
-	if err != nil {
-		return nil, err
-	}
-	if len(subIDs) != len(subDocs)-startIdx {
-		return nil, fmt.Errorf("generated sub IDs' num is unexpected")
-	}
-	for j := startIdx; j < len(subDocs); j++ {
-		subDocs[j].ID = subIDs[j-startIdx]
+		subDoc.ID = ids[i]
 	}
 
 	return p.indexer.Store(ctx, subDocs, opts...)
