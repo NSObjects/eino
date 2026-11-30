@@ -41,7 +41,7 @@ jobs:
           go test -race -v -coverprofile=${{ env.COVERAGE_FILE }} -gcflags="all=-l -N" -coverpkg=$coverpkg $list
           
       - name: Repeat ADK recursive cancellation regression tests
-        run: go test -race -count=10 -timeout=10m ./adk -run 'TestRecursiveImmediateInterrupt_|TestWithCancel_RecursiveAfterAgentToolCompletion_|TestWithCancel_RecursiveDuringAgentToolStream_|TestDeriveCheckpointAwareCancelContext|TestDeriveAbortOnlyCancelContext'
+        run: go test -race -count=10 -timeout=10m ./adk -run 'TestWrapIterWithCancelCtxPublishesCompletionBeforeEOF|TestWithCancel_StreamSetupErrorPreservesExecutionError|TestRecursiveImmediateInterrupt_|TestWithCancel_RecursiveAfterAgentToolCompletion_|TestWithCancel_RecursiveDuringAgentToolStream_|TestDeriveCheckpointAwareCancelContext|TestDeriveAbortOnlyCancelContext'
 
       - name: Upload coverage
         uses: actions/upload-artifact@v4

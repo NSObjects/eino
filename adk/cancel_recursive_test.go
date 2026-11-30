@@ -946,3 +946,19 @@ func TestAttack_DirectNestedAgentUnderCheckpointAwareParentGetsAbortOnlyScope(t 
 		t.Fatal("direct nested agent should own the derived abort-only scope")
 	}
 }
+
+func TestWrapIterWithCancelCtxPublishesCompletionBeforeEOF(t *testing.T) {
+	for i := 0; i < 1000; i++ {
+		cc := newCancelContext()
+		iter, gen := NewAsyncIteratorPair[*AgentEvent]()
+		gen.Close()
+		wrapped := wrapIterWithCancelCtx(iter, cc)
+		_, ok := wrapped.Next()
+		require.False(t, ok)
+		select {
+		case <-cc.doneChan:
+		default:
+			t.Fatal("iterator exposed EOF before cancellation context completed")
+		}
+	}
+}
