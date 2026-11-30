@@ -102,3 +102,16 @@ func TestReverse(t *testing.T) {
 		assert.Equal(t, expected, result)
 	})
 }
+
+func TestNewInstanceArrays(t *testing.T) {
+	type namedArray [3]string
+	assert.Equal(t, [3]int{}, NewInstance[[3]int]())
+	assert.Equal(t, namedArray{}, NewInstance[namedArray]())
+	assert.Equal(t, [0]int{}, NewInstance[[0]int]())
+	assert.Equal(t, [2][3]int{}, NewInstance[[2][3]int]())
+	assert.Equal(t, [2]*int{}, NewInstance[[2]*int]())
+	ptr := NewInstance[*[3]int]()
+	if assert.NotNil(t, ptr) {
+		assert.Equal(t, [3]int{}, *ptr)
+	}
+}
