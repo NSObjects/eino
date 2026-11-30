@@ -18,11 +18,14 @@ package parent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/cloudwego/eino/components/document"
 	"github.com/cloudwego/eino/components/indexer"
@@ -118,4 +121,103 @@ func deepCopyMap(in map[string]interface{}) map[string]interface{} {
 		out[k] = v
 	}
 	return out
+}
+
+type interleavedTransformer struct {
+	docs []*schema.Document
+}
+
+func (t *interleavedTransformer) Transform(context.Context, []*schema.Document, ...document.TransformerOption) ([]*schema.Document, error) {
+	return t.docs, nil
+}
+
+type capturingParentIndexer struct {
+	docs  []*schema.Document
+	calls int
+}
+
+func (c *capturingParentIndexer) Store(_ context.Context, docs []*schema.Document, _ ...indexer.Option) ([]string, error) {
+	c.calls++
+	c.docs = docs
+	ids := make([]string, len(docs))
+	for i, doc := range docs {
+		ids[i] = doc.ID
+	}
+	return ids, nil
+}
+
+func TestParentIndexerInterleavedSubDocuments(t *testing.T) {
+	for _, scenario := range []string{"success", "generator-error", "wrong-count", "nil-document"} {
+		t.Run(scenario, func(t *testing.T) {
+			docs := []*schema.Document{
+				{ID: "a", Content: "a first"},
+				{ID: "b", Content: "b first", MetaData: map[string]any{"keep": true}},
+				{ID: "a", Content: "a second"},
+				{ID: "b", Content: "b second"},
+				{ID: "c", Content: "c first"},
+			}
+			if scenario == "nil-document" {
+				docs[3] = nil
+			}
+			backend := &capturingParentIndexer{}
+			var calls []string
+			genErr := errors.New("generator failed")
+			idx, err := NewIndexer(context.Background(), &Config{
+				Indexer:     backend,
+				Transformer: &interleavedTransformer{docs: docs},
+				ParentIDKey: "parent",
+				SubIDGenerator: func(_ context.Context, parentID string, num int) ([]string, error) {
+					calls = append(calls, fmt.Sprintf("%s:%d", parentID, num))
+					if parentID == "b" {
+						switch scenario {
+						case "generator-error":
+							return nil, genErr
+						case "wrong-count":
+							return []string{"b-0"}, nil
+						}
+					}
+					ids := make([]string, num)
+					for i := range ids {
+						ids[i] = fmt.Sprintf("%s-%d", parentID, i)
+					}
+					return ids, nil
+				},
+			})
+			require.NoError(t, err)
+			ids, err := idx.Store(context.Background(), nil)
+			if scenario == "success" {
+				require.NoError(t, err)
+				require.Equal(t, []string{"a-0", "b-0", "a-1", "b-1", "c-0"}, ids)
+				require.Equal(t, []string{"a:2", "b:2", "c:1"}, calls)
+				require.Equal(t, 1, backend.calls)
+				require.Len(t, backend.docs, 5)
+				for i, parentID := range []string{"a", "b", "a", "b", "c"} {
+					require.Same(t, docs[i], backend.docs[i])
+					require.Equal(t, parentID, backend.docs[i].MetaData["parent"])
+				}
+				require.Equal(t, true, docs[1].MetaData["keep"])
+				return
+			}
+			require.Error(t, err)
+			require.Nil(t, ids)
+			require.Zero(t, backend.calls)
+			switch scenario {
+			case "generator-error":
+				require.ErrorIs(t, err, genErr)
+				require.Equal(t, []string{"a:2", "b:2"}, calls)
+			case "wrong-count":
+				require.ErrorContains(t, err, "generated sub IDs")
+				require.Equal(t, []string{"a:2", "b:2"}, calls)
+			case "nil-document":
+				require.ErrorContains(t, err, "nil document")
+				require.Empty(t, calls)
+			}
+			for i, parentID := range []string{"a", "b", "a", "b", "c"} {
+				if docs[i] != nil {
+					require.Equal(t, parentID, docs[i].ID)
+					require.NotContains(t, docs[i].MetaData, "parent")
+				}
+			}
+		})
+	}
 }
