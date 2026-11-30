@@ -18,6 +18,8 @@ package internal
 
 import (
 	"fmt"
+	"math"
+	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -152,4 +154,61 @@ func BenchmarkConcatMapsNilValues(b *testing.B) {
 			})
 		}
 	}
+}
+
+func TestConcatMapKeySemantics(t *testing.T) {
+	t.Run("NaN keys remain distinct", func(t *testing.T) {
+		nan := math.NaN()
+		first := map[float64]string{nan: "a", 1: "x"}
+		first[nan] = "b"
+		second := map[float64]string{nan: "c", 1: "y"}
+		got, err := ConcatItems([]map[float64]string{first, second})
+		assert.NoError(t, err)
+		assert.Len(t, got, 4)
+		assert.Equal(t, "xy", got[1])
+		var values []string
+		for key, value := range got {
+			if math.IsNaN(key) {
+				values = append(values, value)
+			}
+		}
+		assert.ElementsMatch(t, []string{"a", "b", "c"}, values)
+	})
+	t.Run("interface keys preserve dynamic types", func(t *testing.T) {
+		type namedInt int
+		got, err := ConcatItems([]map[any]string{
+			{nil: "a", int(1): "b", namedInt(1): "c", "1": "d"},
+			{nil: "e", int(1): "f", namedInt(1): "g", "1": "h"},
+		})
+		assert.NoError(t, err)
+		assert.Equal(t, map[any]string{nil: "ae", int(1): "bf", namedInt(1): "cg", "1": "dh"}, got)
+	})
+	t.Run("named map and struct key", func(t *testing.T) {
+		type key struct{ ID int }
+		type namedMap map[key]string
+		got, err := ConcatItems([]namedMap{{{ID: 1}: "a"}, nil, {{ID: 1}: "b"}})
+		assert.NoError(t, err)
+		assert.Equal(t, namedMap{{ID: 1}: "ab"}, got)
+	})
+	t.Run("empty maps preserve map type", func(t *testing.T) {
+		got, err := ConcatItems([]map[int]string{nil, {}})
+		assert.NoError(t, err)
+		assert.NotNil(t, got)
+		assert.Empty(t, got)
+	})
+	t.Run("custom concat preserves chunk order", func(t *testing.T) {
+		type ordered string
+		typ := reflect.TypeOf(ordered(""))
+		RegisterStreamChunkConcatFunc(func(values []ordered) (ordered, error) {
+			var out ordered
+			for _, value := range values {
+				out += value
+			}
+			return out, nil
+		})
+		defer delete(concatFuncs, typ)
+		got, err := ConcatItems([]map[string]ordered{{"key": "a"}, {"key": "b"}, {"key": "c"}})
+		assert.NoError(t, err)
+		assert.Equal(t, map[string]ordered{"key": "abc"}, got)
+	})
 }
