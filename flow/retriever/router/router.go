@@ -35,7 +35,12 @@ var rrf = func(ctx context.Context, result map[string][]*schema.Document) ([]*sc
 		return nil, fmt.Errorf("no documents")
 	}
 	if len(result) == 1 {
-		for _, docs := range result {
+		for name, docs := range result {
+			for i, doc := range docs {
+				if doc == nil {
+					return nil, fmt.Errorf("nil document from retriever %q at rank %d", name, i)
+				}
+			}
 			return docs, nil
 		}
 	}
@@ -47,34 +52,45 @@ var rrf = func(ctx context.Context, result map[string][]*schema.Document) ([]*sc
 	}
 	sort.Strings(retrieverNames)
 
-	docRankMap := make(map[string]float64)
-	docMap := make(map[string]*schema.Document)
-	for _, name := range retrieverNames {
-		v := result[name]
-		for i := range v {
-			if _, exists := docMap[v[i].ID]; !exists {
-				docMap[v[i].ID] = v[i]
-			}
-			if _, ok := docRankMap[v[i].ID]; !ok {
-				docRankMap[v[i].ID] = 1.0 / float64(i+60)
-			} else {
-				docRankMap[v[i].ID] += 1.0 / float64(i+60)
-			}
-		}
+	type rankedDocument struct {
+		doc   *schema.Document
+		score float64
 	}
-	docList := make([]*schema.Document, 0, len(docMap))
-	for id := range docMap {
-		docList = append(docList, docMap[id])
+	var ranked []rankedDocument
+	indices := make(map[string]int)
+	for _, name := range retrieverNames {
+		for i, doc := range result[name] {
+			if doc == nil {
+				return nil, fmt.Errorf("nil document from retriever %q at rank %d", name, i)
+			}
+			score := 1.0 / float64(i+60)
+			if doc.ID != "" {
+				if index, ok := indices[doc.ID]; ok {
+					ranked[index].score += score
+					continue
+				}
+				indices[doc.ID] = len(ranked)
+			}
+			// An empty ID does not establish identity. Each occurrence
+			// receives its own rank instead of contributing to a shared score.
+			ranked = append(ranked, rankedDocument{doc: doc, score: score})
+		}
 	}
 
-	sort.Slice(docList, func(i, j int) bool {
-		left, right := docList[i].ID, docList[j].ID
-		if docRankMap[left] == docRankMap[right] {
-			return left < right
+	// Preserve the existing ID tie-breaker. For empty IDs with equal scores,
+	// stable sorting retains retriever-name order and original rank order.
+	sort.SliceStable(ranked, func(i, j int) bool {
+		left, right := ranked[i], ranked[j]
+		if left.score == right.score {
+			return left.doc.ID < right.doc.ID
 		}
-		return docRankMap[left] > docRankMap[right]
+		return left.score > right.score
 	})
 
+	docList := make([]*schema.Document, 0, len(ranked))
+	for _, entry := range ranked {
+		docList = append(docList, entry.doc)
+	}
 	return docList, nil
 }
 
@@ -124,8 +140,9 @@ type Config struct {
 	Router func(ctx context.Context, query string) ([]string, error)
 	// FusionFunc is the function to fuse the documents from the retrievers.
 	// When nil, reciprocal rank fusion is used. With multiple retrievers, equal
-	// scores are ordered by document ID, and duplicate IDs retain the first
-	// document encountered in retriever-name order.
+	// scores are ordered by document ID, and duplicate non-empty IDs retain the
+	// first document encountered in retriever-name order. Empty-ID documents
+	// are ranked independently, with ties resolved in retriever-name order.
 	FusionFunc func(ctx context.Context, result map[string][]*schema.Document) ([]*schema.Document, error)
 }
 

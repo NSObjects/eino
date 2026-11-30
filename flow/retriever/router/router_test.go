@@ -132,3 +132,54 @@ func TestRRF(t *testing.T) {
 		t.Fatal("rrf fail")
 	}
 }
+
+func TestRRFUnidentifiedDocuments(t *testing.T) {
+	first := &schema.Document{Content: "same", MetaData: map[string]any{"source": "a"}}
+	second := &schema.Document{Content: "same", MetaData: map[string]any{"source": "b"}}
+	third := &schema.Document{Content: "third"}
+	shared := &schema.Document{ID: "shared", Content: "first"}
+	duplicate := &schema.Document{ID: "shared", Content: "duplicate"}
+	identified := &schema.Document{ID: "other"}
+	input := map[string][]*schema.Document{
+		"b": {second, duplicate, third},
+		"a": {first, shared, identified},
+	}
+	// The shared ID accumulates two rank-1 contributions. Empty IDs do
+	// not accumulate scores; equal scores retain deterministic source order.
+	want := []*schema.Document{shared, first, second, third, identified}
+	for i := 0; i < 100; i++ {
+		got, err := rrf(context.Background(), input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != len(want) {
+			t.Fatalf("got %d documents, want %d", len(got), len(want))
+		}
+		for j := range want {
+			if got[j] != want[j] {
+				t.Fatalf("rank %d: got %p, want %p", j, got[j], want[j])
+			}
+		}
+	}
+}
+
+func TestRRFSingleRetrieverPreservesUnidentifiedOccurrences(t *testing.T) {
+	doc := &schema.Document{}
+	want := []*schema.Document{{ID: "z"}, doc, {ID: "a"}, doc}
+	got, err := rrf(context.Background(), map[string][]*schema.Document{"single": want})
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, %v; want original order", got, err)
+	}
+}
+
+func TestRRFRejectsNilDocuments(t *testing.T) {
+	for _, input := range []map[string][]*schema.Document{
+		{"single": {{ID: "a"}, nil}},
+		{"a": {{ID: "a"}}, "b": {nil}},
+	} {
+		got, err := rrf(context.Background(), input)
+		if err == nil || got != nil {
+			t.Fatalf("expected error and no partial result, got %v, %v", got, err)
+		}
+	}
+}
