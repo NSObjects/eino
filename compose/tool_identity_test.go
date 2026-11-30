@@ -28,12 +28,22 @@ import (
 	"github.com/cloudwego/eino/schema"
 )
 
+type identityApprovalInfo struct {
+	Argument string
+	Prompt   string
+}
+
+func init() {
+	schema.RegisterName[*identityApprovalInfo]("_eino_test_identity_approval_info")
+}
+
 type identityResumeTool struct {
-	mu        sync.Mutex
-	calls     map[string]int
-	ids       map[string]string
-	addresses map[string]string
-	legacy    bool
+	mu         sync.Mutex
+	calls      map[string]int
+	ids        map[string]string
+	addresses  map[string]string
+	legacy     bool
+	structured bool
 }
 
 func (m *identityResumeTool) Info(context.Context) (*schema.ToolInfo, error) {
@@ -57,6 +67,16 @@ func (m *identityResumeTool) InvokableRun(ctx context.Context, arg string, _ ...
 	}
 	if interrupted, hasState, state := tool.GetInterruptState[string](ctx); interrupted && (!hasState || state != arg) {
 		return "", fmt.Errorf("wrong checkpoint state for %s: %q", arg, state)
+	}
+	if m.structured {
+		if interrupted, _, _ := tool.GetInterruptState[string](ctx); interrupted {
+			_, hasInfo, info := tool.GetInterruptInfo[*identityApprovalInfo](ctx)
+			if !hasInfo || info == nil || info.Argument != arg || info.Prompt != "approve:"+arg {
+				return "", fmt.Errorf("missing structured approval info for %s: %v", arg, info)
+			}
+			return "", tool.StatefulInterrupt(ctx, info, arg)
+		}
+		return "", tool.StatefulInterrupt(ctx, &identityApprovalInfo{Argument: arg, Prompt: "approve:" + arg}, arg)
 	}
 	if interrupted, _, _ := tool.GetInterruptState[string](ctx); interrupted {
 		_, hasInfo, info := tool.GetInterruptInfo[string](ctx)
@@ -219,4 +239,43 @@ func TestToolIdentityStreamCheckpointMaps(t *testing.T) {
 	require.Equal(t, 1, state.ToolKeyVersion)
 	extra := checkpoint.signal.Info.(*ToolsInterruptAndRerunExtra)
 	require.Equal(t, keys, extra.ToolCallKeys)
+}
+
+func TestStructuredInterruptInfoSelectiveResume(t *testing.T) {
+	ctx := context.Background()
+	impl := &identityResumeTool{calls: map[string]int{}, ids: map[string]string{}, addresses: map[string]string{}, structured: true}
+	node, err := NewToolNode(ctx, &ToolsNodeConfig{Tools: []tool.BaseTool{impl}})
+	require.NoError(t, err)
+	g := NewGraph[*schema.Message, []*schema.Message]()
+	require.NoError(t, g.AddToolsNode("tools", node))
+	require.NoError(t, g.AddEdge(START, "tools"))
+	require.NoError(t, g.AddEdge("tools", END))
+	graph, err := g.Compile(ctx, WithCheckPointStore(newInMemoryStore()))
+	require.NoError(t, err)
+	input := schema.AssistantMessage("", []schema.ToolCall{
+		{ID: "same", Function: schema.FunctionCall{Name: "identity", Arguments: "first"}},
+		{ID: "same", Function: schema.FunctionCall{Name: "identity", Arguments: "second"}},
+	})
+	_, err = graph.Invoke(ctx, input, WithCheckPointID("structured"))
+	info, ok := ExtractInterruptInfo(err)
+	require.True(t, ok, "%v", err)
+	require.Len(t, info.InterruptContexts, 2)
+	targets := map[string]*InterruptCtx{}
+	for _, interrupt := range info.InterruptContexts {
+		approval, ok := interrupt.Info.(*identityApprovalInfo)
+		require.True(t, ok)
+		targets[approval.Argument] = interrupt
+	}
+	require.Contains(t, targets, "first")
+	require.Contains(t, targets, "second")
+	_, err = graph.Invoke(ResumeWithData(ctx, targets["first"].ID, "yes"), nil, WithCheckPointID("structured"))
+	info, ok = ExtractInterruptInfo(err)
+	require.True(t, ok, "%v", err)
+	require.Len(t, info.InterruptContexts, 1)
+	require.Equal(t, &identityApprovalInfo{Argument: "second", Prompt: "approve:second"}, info.InterruptContexts[0].Info)
+	out, err := graph.Invoke(ResumeWithData(ctx, info.InterruptContexts[0].ID, "yes"), nil, WithCheckPointID("structured"))
+	require.NoError(t, err)
+	require.Len(t, out, 2)
+	require.Equal(t, "first:yes", out[0].Content)
+	require.Equal(t, "second:yes", out[1].Content)
 }
