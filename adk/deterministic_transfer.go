@@ -147,13 +147,21 @@ func forwardEventsAndAppendTransfer(iter *AsyncIterator[*AgentEvent],
 	}()
 
 	var lastEvent *AgentEvent
+	var sawError bool
 	for {
 		event, ok := iter.Next()
 		if !ok {
 			break
 		}
+		if event.Err != nil {
+			sawError = true
+		}
 		generator.Send(event)
 		lastEvent = event
+	}
+
+	if sawError {
+		return
 	}
 
 	if lastEvent != nil && lastEvent.Action != nil && (lastEvent.Action.Interrupted != nil || lastEvent.Action.Exit) {
@@ -242,6 +250,7 @@ func handleFlowAgentEvents(ctx context.Context, iter *AsyncIterator[*AgentEvent]
 	}()
 
 	var lastEvent *AgentEvent
+	var sawError bool
 
 	for {
 		event, ok := iter.Next()
@@ -261,8 +270,15 @@ func handleFlowAgentEvents(ctx context.Context, iter *AsyncIterator[*AgentEvent]
 			continue
 		}
 
+		if event.Err != nil {
+			sawError = true
+		}
 		generator.Send(event)
 		lastEvent = event
+	}
+
+	if sawError {
+		return
 	}
 
 	if lastEvent != nil && lastEvent.Action != nil {
