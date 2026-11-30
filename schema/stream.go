@@ -379,6 +379,9 @@ type stream[T any] struct {
 
 	automaticClose bool
 	closedFlag     *uint32 // 0 = not closed, 1 = closed, only used when automaticClose is set
+
+	// onRecvClose forwards receiver closure to a bridge's source reader.
+	onRecvClose func()
 }
 
 type streamItem[T any] struct {
@@ -431,13 +434,14 @@ func (s *stream[T]) closeSend() {
 
 func (s *stream[T]) closeRecv() {
 	if s.automaticClose {
-		if atomic.CompareAndSwapUint32(s.closedFlag, 0, 1) {
-			close(s.closed)
+		if !atomic.CompareAndSwapUint32(s.closedFlag, 0, 1) {
+			return
 		}
-		return
 	}
-
 	close(s.closed)
+	if s.onRecvClose != nil {
+		s.onRecvClose()
+	}
 }
 
 // StreamReaderFromArray creates a StreamReader from a given slice of elements.
@@ -747,6 +751,12 @@ type reader[T any] interface {
 func toStream[T any, Reader reader[T]](r Reader) *stream[T] {
 	ret := newStream[T](5)
 
+	// Closing a bridge must signal its source even when the forwarding
+	// goroutine is waiting for a chunk. Both paths share one close operation.
+	var closeSourceOnce sync.Once
+	closeSource := func() { closeSourceOnce.Do(r.close) }
+	ret.onRecvClose = closeSource
+
 	go func() {
 		defer func() {
 			panicErr := recover()
@@ -758,7 +768,7 @@ func toStream[T any, Reader reader[T]](r Reader) *stream[T] {
 			}
 
 			ret.closeSend()
-			r.close()
+			closeSource()
 		}()
 
 		for {
