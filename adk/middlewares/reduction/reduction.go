@@ -503,22 +503,42 @@ func (t *typedToolReductionMiddleware[M]) WrapStreamableToolCall(_ context.Conte
 		}
 		truncResult, err := cfg.TruncHandler(ctx, detail)
 		if err != nil {
+			output.Close()
 			origResp.Close()
 			return nil, err
 		}
+		if truncResult == nil {
+			output.Close()
+			origResp.Close()
+			return nil, fmt.Errorf("truncation: handler returned nil result")
+		}
 		if !truncResult.NeedTrunc {
+			output.Close()
 			return origResp, nil
 		}
-		origResp.Close() // close err resp when not using it
+		origResp.Close()
+		if truncResult.StreamToolResult == nil {
+			output.Close()
+			return nil, fmt.Errorf("truncation: handler returned nil stream")
+		}
+
+		// On offload failure the returned stream will never reach the caller.
+		// Close both the result and analysis copy, which may share a source.
+		closeFailedResult := func() {
+			truncResult.StreamToolResult.Close()
+			output.Close()
+		}
 
 		if truncResult.NeedOffload {
 			if cfg.Backend == nil {
+				closeFailedResult()
 				return nil, fmt.Errorf("truncation: no backend for offload")
 			}
 			if err = cfg.Backend.Write(ctx, &filesystem.WriteRequest{
 				FilePath: truncResult.OffloadFilePath,
 				Content:  truncResult.OffloadContent,
 			}); err != nil {
+				closeFailedResult()
 				return nil, err
 			}
 		}
@@ -741,22 +761,42 @@ func (t *typedToolReductionMiddleware[M]) WrapEnhancedStreamableToolCall(_ conte
 		}
 		truncResult, err := cfg.TruncHandler(ctx, detail)
 		if err != nil {
+			output.Close()
 			origResp.Close()
 			return nil, err
 		}
+		if truncResult == nil {
+			output.Close()
+			origResp.Close()
+			return nil, fmt.Errorf("truncation: handler returned nil result")
+		}
 		if !truncResult.NeedTrunc {
+			output.Close()
 			return origResp, nil
 		}
-		origResp.Close() // close err resp when not using it
+		origResp.Close()
+		if truncResult.StreamToolResult == nil {
+			output.Close()
+			return nil, fmt.Errorf("truncation: handler returned nil stream")
+		}
+
+		// On offload failure the returned stream will never reach the caller.
+		// Close both the result and analysis copy, which may share a source.
+		closeFailedResult := func() {
+			truncResult.StreamToolResult.Close()
+			output.Close()
+		}
 
 		if truncResult.NeedOffload {
 			if cfg.Backend == nil {
+				closeFailedResult()
 				return nil, fmt.Errorf("truncation: no backend for offload")
 			}
 			if err = cfg.Backend.Write(ctx, &filesystem.WriteRequest{
 				FilePath: truncResult.OffloadFilePath,
 				Content:  truncResult.OffloadContent,
 			}); err != nil {
+				closeFailedResult()
 				return nil, err
 			}
 		}
