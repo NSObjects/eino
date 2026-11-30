@@ -933,6 +933,16 @@ func validateToolCheckpointKeys(state *toolsInterruptAndRerunState) error {
 	return nil
 }
 
+func restoreToolCallCheckpoint(ctx context.Context, input *schema.Message) (*schema.Message, map[string]string, map[string]*schema.ToolResult, error) {
+	if interrupted, hasState, state := GetInterruptState[*toolsInterruptAndRerunState](ctx); interrupted && hasState {
+		if err := validateToolCheckpointKeys(state); err != nil {
+			return nil, nil, nil, err
+		}
+		return state.Input, state.ExecutedTools, state.ExecutedEnhancedTools, nil
+	}
+	return input, nil, nil, nil
+}
+
 func (tn *ToolsNode) genToolCallTasks(ctx context.Context, tuple *toolsTuple,
 	input *schema.Message, executedTools map[string]string, executedEnhancedTools map[string]*schema.ToolResult, isStream bool) ([]toolCallTask, error) {
 
@@ -1238,19 +1248,9 @@ func (tn *ToolsNode) Invoke(ctx context.Context, input *schema.Message,
 		}
 	}
 
-	var executedTools map[string]string
-	var executedEnhancedTools map[string]*schema.ToolResult
-	if wasInterrupted, hasState, tnState := GetInterruptState[*toolsInterruptAndRerunState](ctx); wasInterrupted && hasState {
-		if err := validateToolCheckpointKeys(tnState); err != nil {
-			return nil, err
-		}
-		input = tnState.Input
-		if tnState.ExecutedTools != nil {
-			executedTools = tnState.ExecutedTools
-		}
-		if tnState.ExecutedEnhancedTools != nil {
-			executedEnhancedTools = tnState.ExecutedEnhancedTools
-		}
+	input, executedTools, executedEnhancedTools, err := restoreToolCallCheckpoint(ctx, input)
+	if err != nil {
+		return nil, err
 	}
 
 	tasks, err := tn.genToolCallTasks(ctx, tuple, input, executedTools, executedEnhancedTools, false)
@@ -1345,19 +1345,9 @@ func (tn *ToolsNode) Stream(ctx context.Context, input *schema.Message,
 		}
 	}
 
-	var executedTools map[string]string
-	var executedEnhancedTools map[string]*schema.ToolResult
-	if wasInterrupted, hasState, tnState := GetInterruptState[*toolsInterruptAndRerunState](ctx); wasInterrupted && hasState {
-		if err := validateToolCheckpointKeys(tnState); err != nil {
-			return nil, err
-		}
-		input = tnState.Input
-		if tnState.ExecutedTools != nil {
-			executedTools = tnState.ExecutedTools
-		}
-		if tnState.ExecutedEnhancedTools != nil {
-			executedEnhancedTools = tnState.ExecutedEnhancedTools
-		}
+	input, executedTools, executedEnhancedTools, err := restoreToolCallCheckpoint(ctx, input)
+	if err != nil {
+		return nil, err
 	}
 
 	tasks, err := tn.genToolCallTasks(ctx, tuple, input, executedTools, executedEnhancedTools, true)
