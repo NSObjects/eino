@@ -979,8 +979,9 @@ func wrapIterWithCancelCtx[M MessageType](iter *AsyncIterator[*TypedAgentEvent[M
 	}
 	it, gen := NewAsyncIteratorPair[*TypedAgentEvent[M]]()
 	go func() {
-		defer cancelCtx.markDone()
+		// Publish the terminal state before exposing EOF to callers.
 		defer gen.Close()
+		defer cancelCtx.markDone()
 		for {
 			event, ok := iter.Next()
 			if !ok {
