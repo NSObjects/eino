@@ -58,6 +58,13 @@ func (m *identityResumeTool) InvokableRun(ctx context.Context, arg string, _ ...
 	if interrupted, hasState, state := tool.GetInterruptState[string](ctx); interrupted && (!hasState || state != arg) {
 		return "", fmt.Errorf("wrong checkpoint state for %s: %q", arg, state)
 	}
+	if interrupted, _, _ := tool.GetInterruptState[string](ctx); interrupted {
+		_, hasInfo, info := tool.GetInterruptInfo[string](ctx)
+		if !hasInfo || info != arg {
+			return "", fmt.Errorf("missing original checkpoint info for %s: %q", arg, info)
+		}
+		return "", tool.StatefulInterrupt(ctx, info, arg)
+	}
 	return "", tool.StatefulInterrupt(ctx, arg, arg)
 }
 
