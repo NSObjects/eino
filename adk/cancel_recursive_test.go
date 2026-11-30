@@ -206,6 +206,43 @@ func TestRecursiveImmediateInterrupt_CompletionDuringGraceDoesNotForce(t *testin
 	require.False(t, parent.isImmediateCancelled(), "local teardown requires a graph interrupt")
 }
 
+func TestRecursiveImmediateInterrupt_CompletionWhileForceWaitsForLock(t *testing.T) {
+	parent := newCancelContext()
+	parent.markCheckpointAwareDescendant()
+	parent.setRecursive(true)
+
+	var calls int32
+	parent.setGraphInterruptFunc(func(...compose.GraphInterruptOption) {
+		atomic.AddInt32(&calls, 1)
+	})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		parent.triggerImmediateCancel()
+	}()
+	select {
+	case <-parent.immediateRequestChan:
+	case <-time.After(time.Second):
+		t.Fatal("descendant cancellation was not requested")
+	}
+
+	// Keep the force phase from taking the registration lock until the
+	// grace deadline has passed and execution has completed.
+	parent.mu.Lock()
+	time.Sleep(defaultCancelImmediateGracePeriod + 100*time.Millisecond)
+	parent.markDone()
+	parent.mu.Unlock()
+
+	select {
+	case <-finished:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancellation did not finish")
+	}
+	require.Equal(t, stateDone, atomic.LoadInt32(&parent.state))
+	require.Equal(t, int32(0), atomic.LoadInt32(&calls))
+	require.False(t, parent.isImmediateCancelled())
+}
+
 func assertNotClosedWithin(t *testing.T, ch <-chan struct{}, d time.Duration) {
 	t.Helper()
 	select {

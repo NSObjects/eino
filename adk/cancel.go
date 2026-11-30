@@ -611,6 +611,12 @@ func (cc *cancelContext) sendImmediateInterrupt() bool {
 		}
 
 		cc.mu.Lock()
+		// Execution can finish after the timer fires but before the force
+		// phase acquires the registration lock. Do not interrupt a finished scope.
+		if st := atomic.LoadInt32(&cc.state); st == stateDone || st == stateCancelHandled {
+			cc.mu.Unlock()
+			return true
+		}
 	}
 
 	// Include graphs registered during the grace period. Registration remains
