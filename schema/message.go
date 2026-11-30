@@ -717,38 +717,46 @@ func formatMultiContent(multiContent []ChatMessagePart, vs map[string]any, forma
 			if mc.ImageURL == nil {
 				continue
 			}
-			url, err := formatContent(mc.ImageURL.URL, vs, formatType)
+			img := *mc.ImageURL
+			url, err := formatContent(img.URL, vs, formatType)
 			if err != nil {
 				return nil, err
 			}
-			copiedMC[i].ImageURL.URL = url
+			img.URL = url
+			copiedMC[i].ImageURL = &img
 		case ChatMessagePartTypeAudioURL:
 			if mc.AudioURL == nil {
 				continue
 			}
-			url, err := formatContent(mc.AudioURL.URL, vs, formatType)
+			aud := *mc.AudioURL
+			url, err := formatContent(aud.URL, vs, formatType)
 			if err != nil {
 				return nil, err
 			}
-			copiedMC[i].AudioURL.URL = url
+			aud.URL = url
+			copiedMC[i].AudioURL = &aud
 		case ChatMessagePartTypeVideoURL:
 			if mc.VideoURL == nil {
 				continue
 			}
-			url, err := formatContent(mc.VideoURL.URL, vs, formatType)
+			vid := *mc.VideoURL
+			url, err := formatContent(vid.URL, vs, formatType)
 			if err != nil {
 				return nil, err
 			}
-			copiedMC[i].VideoURL.URL = url
+			vid.URL = url
+			copiedMC[i].VideoURL = &vid
 		case ChatMessagePartTypeFileURL:
 			if mc.FileURL == nil {
 				continue
 			}
-			url, err := formatContent(mc.FileURL.URL, vs, formatType)
+			file := *mc.FileURL
+			url, err := formatContent(file.URL, vs, formatType)
 			if err != nil {
 				return nil, err
 			}
-			copiedMC[i].FileURL.URL = url
+			file.URL = url
+			copiedMC[i].FileURL = &file
 		}
 	}
 
