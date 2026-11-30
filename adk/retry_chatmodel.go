@@ -600,6 +600,12 @@ func streamWithShouldRetry[M MessageType](r *typedRetryModelWrapper[M], ctx cont
 			returnCopy.Close()
 			return nil, streamErr
 		}
+		// Graph interruptions are control flow, not retryable model errors.
+		if _, ok := compose.ExtractInterruptInfo(streamErr); ok {
+			signal.ch <- retryVerdict{WillRetry: false}
+			returnCopy.Close()
+			return nil, streamErr
+		}
 
 		retryCtx := &TypedRetryContext[M]{
 			RetryAttempt:  attempt + 1,
@@ -741,6 +747,9 @@ func (r *typedRetryModelWrapper[M]) streamLegacy(ctx context.Context, input []M,
 
 		returnCopy.Close()
 		if errors.Is(streamErr, ErrStreamCanceled) {
+			return nil, streamErr
+		}
+		if _, ok := compose.ExtractInterruptInfo(streamErr); ok {
 			return nil, streamErr
 		}
 		if !isRetryAble(ctx, streamErr) {

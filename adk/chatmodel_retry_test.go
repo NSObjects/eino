@@ -19,6 +19,7 @@ package adk
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync/atomic"
@@ -3205,4 +3206,94 @@ func TestWillRetryError_RejectReason(t *testing.T) {
 		assert.Equal(t, "rejected", wrErr.Error())
 		assert.Equal(t, 2, wrErr.RetryAttempt)
 	})
+}
+
+func TestRetryBypassesMidStreamGraphInterrupt(t *testing.T) {
+	ctx := context.Background()
+	g := compose.NewGraph[string, string]()
+	require.NoError(t, g.AddLambdaNode("pause", compose.InvokableLambda(func(_ context.Context, input string) (string, error) {
+		return input, nil
+	})))
+	require.NoError(t, g.AddEdge(compose.START, "pause"))
+	require.NoError(t, g.AddEdge("pause", compose.END))
+	runnable, err := g.Compile(ctx, compose.WithInterruptBeforeNodes([]string{"pause"}))
+	require.NoError(t, err)
+	_, interruptErr := runnable.Invoke(ctx, "input")
+	require.Error(t, interruptErr)
+	_, ok := compose.ExtractInterruptInfo(interruptErr)
+	require.True(t, ok)
+
+	for _, wrap := range []bool{false, true} {
+		streamErr := interruptErr
+		if wrap {
+			streamErr = fmt.Errorf("model stream: %w", interruptErr)
+		}
+		for _, modern := range []bool{false, true} {
+			name := fmt.Sprintf("wrapped=%t/modern=%t", wrap, modern)
+			t.Run("message/"+name, func(t *testing.T) {
+				assertRetryBypassesGraphInterrupt(t, modern, streamErr, schema.AssistantMessage("partial", nil))
+			})
+			t.Run("agentic/"+name, func(t *testing.T) {
+				assertRetryBypassesGraphInterrupt(t, modern, streamErr, &schema.AgenticMessage{Role: schema.AgenticRoleTypeAssistant})
+			})
+		}
+	}
+}
+
+type graphInterruptStreamModel[M MessageType] struct {
+	streamFn func() *schema.StreamReader[M]
+}
+
+func (m *graphInterruptStreamModel[M]) Generate(context.Context, []M, ...model.Option) (M, error) {
+	var zero M
+	return zero, errors.New("unexpected Generate")
+}
+
+func (m *graphInterruptStreamModel[M]) Stream(context.Context, []M, ...model.Option) (*schema.StreamReader[M], error) {
+	return m.streamFn(), nil
+}
+
+func assertRetryBypassesGraphInterrupt[M MessageType](t *testing.T, modern bool, interruptErr error, partial M) {
+	t.Helper()
+	var calls, policies, backoffs int
+	var writer *schema.StreamWriter[M]
+	var zero M
+	m := &graphInterruptStreamModel[M]{streamFn: func() *schema.StreamReader[M] {
+		calls++
+		r, w := schema.Pipe[M](3)
+		writer = w
+		t.Cleanup(w.Close)
+		w.Send(partial, nil)
+		w.Send(zero, interruptErr)
+		return r
+	}}
+	cfg := &TypedModelRetryConfig[M]{
+		MaxRetries: 1,
+		BackoffFunc: func(context.Context, int) time.Duration {
+			backoffs++
+			return 0
+		},
+	}
+	if modern {
+		cfg.ShouldRetry = func(context.Context, *TypedRetryContext[M]) *TypedRetryDecision[M] {
+			policies++
+			return &TypedRetryDecision[M]{Retry: true}
+		}
+	} else {
+		cfg.IsRetryAble = func(context.Context, error) bool {
+			policies++
+			return true
+		}
+	}
+	wrapper := newTypedRetryModelWrapper[M](m, cfg)
+	stream, err := wrapper.Stream(context.Background(), nil)
+	if stream != nil {
+		stream.Close()
+	}
+	require.Nil(t, stream)
+	require.Same(t, interruptErr, err)
+	require.Equal(t, 1, calls)
+	require.Zero(t, policies)
+	require.Zero(t, backoffs)
+	require.True(t, writer.Send(zero, nil), "source reader must be closed")
 }
