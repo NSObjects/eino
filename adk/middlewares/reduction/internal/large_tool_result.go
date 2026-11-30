@@ -17,13 +17,11 @@
 package internal
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/slongfield/pyfmt"
 
@@ -187,24 +185,31 @@ func concatString(sr *schema.StreamReader[string]) (string, error) {
 }
 
 func formatToolMessage(s string) string {
-	reader := bufio.NewScanner(strings.NewReader(s))
 	var b strings.Builder
 
-	lineNum := 1
-	for reader.Scan() {
-		if lineNum > 10 {
-			break
+	// The result is already a string. Slice it directly instead of buffering
+	// whole lines (which may exceed Scanner's token limit).
+	for lineNum := 1; lineNum <= 10 && len(s) > 0; lineNum++ {
+		line := s
+		if end := strings.IndexByte(s, '\n'); end >= 0 {
+			line, s = s[:end], s[end+1:]
+		} else {
+			s = ""
 		}
-		line := reader.Text()
+		line = strings.TrimSuffix(line, "\r")
 
-		if utf8.RuneCountInString(line) > 1000 {
-			runes := []rune(line)
-			line = string(runes[:1000])
+		// Locate the boundary of the 1001st rune without allocating a rune
+		// slice for the entire line. Preserve the previous replacement of
+		// invalid UTF-8 when a line is truncated.
+		runeCount := 0
+		for offset := range line {
+			if runeCount == 1000 {
+				line = string([]rune(line[:offset]))
+				break
+			}
+			runeCount++
 		}
-
-		b.WriteString(fmt.Sprintf("%d: %s\n", lineNum, line))
-
-		lineNum++
+		fmt.Fprintf(&b, "%d: %s\n", lineNum, line)
 	}
 
 	return b.String()

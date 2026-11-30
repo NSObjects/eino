@@ -434,6 +434,46 @@ func TestFormatToolMessage(t *testing.T) {
 			expected: fmt.Sprintf("1: %s\n", strings.Repeat("a", 1000)),
 		},
 		{
+			name:     "single line beyond scanner limit",
+			input:    strings.Repeat("a", 100000),
+			expected: fmt.Sprintf("1: %s\n", strings.Repeat("a", 1000)),
+		},
+		{
+			name:     "large unicode line followed by another line",
+			input:    strings.Repeat("你🙂", 30000) + "\r\nnext\n",
+			expected: fmt.Sprintf("1: %s\n2: next\n", strings.Repeat("你🙂", 500)),
+		},
+		{
+			name:     "empty input",
+			input:    "",
+			expected: "",
+		},
+		{
+			name:     "empty lines and trailing newline",
+			input:    "\n\r\nlast\n",
+			expected: "1: \n2: \n3: last\n",
+		},
+		{
+			name:     "terminal carriage return",
+			input:    "last\r",
+			expected: "1: last\n",
+		},
+		{
+			name:     "exact rune limit",
+			input:    strings.Repeat("🙂", 1000) + "\nnext",
+			expected: fmt.Sprintf("1: %s\n2: next\n", strings.Repeat("🙂", 1000)),
+		},
+		{
+			name:     "invalid UTF-8 in short line",
+			input:    "a\xffb",
+			expected: "1: a\xffb\n",
+		},
+		{
+			name:     "invalid UTF-8 in truncated line",
+			input:    "\xff" + strings.Repeat("a", 1000),
+			expected: fmt.Sprintf("1: �%s\n", strings.Repeat("a", 999)),
+		},
+		{
 			name:     "unicode characters",
 			input:    "你好世界\n测试",
 			expected: "1: 你好世界\n2: 测试\n",
@@ -565,4 +605,27 @@ func (f *failingBackend) Write(context.Context, *filesystem.WriteRequest) error 
 		return f.writeErr
 	}
 	return nil
+}
+
+func BenchmarkFormatToolMessage(b *testing.B) {
+	for _, size := range []int{1000, 100000, 10000000} {
+		b.Run(fmt.Sprintf("ASCII_%d", size), func(b *testing.B) {
+			input := strings.Repeat("a", size)
+			b.ReportAllocs()
+			b.SetBytes(int64(len(input)))
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				formatToolMessage(input)
+			}
+		})
+		b.Run(fmt.Sprintf("Unicode_%d", size), func(b *testing.B) {
+			input := strings.Repeat("你", size)
+			b.ReportAllocs()
+			b.SetBytes(int64(len(input)))
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				formatToolMessage(input)
+			}
+		})
+	}
 }
