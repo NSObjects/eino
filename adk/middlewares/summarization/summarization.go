@@ -279,6 +279,9 @@ type TypedMiddleware[M adk.MessageType] struct {
 }
 
 func (m *TypedMiddleware[M]) Summarize(ctx context.Context, state *adk.TypedChatModelAgentState[M]) ([]M, error) {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	beforeState := *state
 
 	if m.cfg.EmitInternalEvents {
@@ -304,7 +307,13 @@ func (m *TypedMiddleware[M]) Summarize(ctx context.Context, state *adk.TypedChat
 	if finalizer == nil {
 		finalizer = buildInternalFinalizer(m.cfg)
 	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	finalMsgs, err := finalizer(finalizeCtx, beforeState.Messages, rawSummary)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -312,7 +321,11 @@ func (m *TypedMiddleware[M]) Summarize(ctx context.Context, state *adk.TypedChat
 	if m.cfg.Callback != nil {
 		afterState := beforeState
 		afterState.Messages = finalMsgs
-		if err = m.cfg.Callback(ctx, beforeState, afterState); err != nil {
+		err = m.cfg.Callback(ctx, beforeState, afterState)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -329,6 +342,9 @@ func (m *TypedMiddleware[M]) Summarize(ctx context.Context, state *adk.TypedChat
 		}
 	}
 
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	return finalMsgs, nil
 }
 
@@ -491,7 +507,14 @@ func (m *TypedMiddleware[M]) summarize(ctx context.Context, originalMsgs []M) (M
 	}
 
 	rawSummary, err := m.generateWithRetry(ctx, m.cfg.Model, modelInput, m.cfg.ModelOptions, m.cfg.Retry)
-	if typedShouldFailover(ctx, m.cfg.Failover, rawSummary, err) {
+	if ctx.Err() != nil {
+		return zero, nil, ctx.Err()
+	}
+	shouldFailover := typedShouldFailover(ctx, m.cfg.Failover, rawSummary, err)
+	if ctx.Err() != nil {
+		return zero, nil, ctx.Err()
+	}
+	if shouldFailover {
 		rawSummary, modelInput, err = m.runFailover(ctx, originalMsgs, modelInput, rawSummary, err)
 		if err != nil {
 			return zero, nil, err
@@ -500,6 +523,9 @@ func (m *TypedMiddleware[M]) summarize(ctx context.Context, originalMsgs []M) (M
 		return zero, nil, fmt.Errorf("failed to generate summary: %w", err)
 	}
 
+	if ctx.Err() != nil {
+		return zero, nil, ctx.Err()
+	}
 	return rawSummary, modelInput, nil
 }
 
@@ -541,6 +567,9 @@ func (m *TypedMiddleware[M]) runFailover(ctx context.Context, originalMsgs, defa
 	}
 
 	for attempt := 1; ; attempt++ {
+		if ctx.Err() != nil {
+			return zero, nil, ctx.Err()
+		}
 		fctx := &TypedFailoverContext[M]{
 			Attempt:           attempt,
 			SystemInstruction: sysInstruction,
@@ -551,6 +580,9 @@ func (m *TypedMiddleware[M]) runFailover(ctx context.Context, originalMsgs, defa
 		}
 
 		failoverModel, nextInput, failoverErr := m.getFailoverModel(ctx, fctx, defaultInput)
+		if ctx.Err() != nil {
+			return zero, nil, ctx.Err()
+		}
 		if failoverErr != nil {
 			lastResp = zero
 			lastErr = failoverErr
@@ -562,7 +594,14 @@ func (m *TypedMiddleware[M]) runFailover(ctx context.Context, originalMsgs, defa
 			lastResp, lastErr = m.generateAndEmit(ctx, failoverModel, modelInput, m.cfg.ModelOptions, attempt, GenerateSummaryPhaseFailover)
 		}
 
-		if !typedShouldFailover(ctx, m.cfg.Failover, lastResp, lastErr) {
+		if ctx.Err() != nil {
+			return zero, nil, ctx.Err()
+		}
+		shouldFailover := typedShouldFailover(ctx, m.cfg.Failover, lastResp, lastErr)
+		if ctx.Err() != nil {
+			return zero, nil, ctx.Err()
+		}
+		if !shouldFailover {
 			return lastResp, modelInput, lastErr
 		}
 		if attempt == maxRetries {
@@ -820,9 +859,12 @@ func appendSection(base, section string) string {
 func (m *TypedMiddleware[M]) generateAndEmit(ctx context.Context, chatModel model.BaseModel[M], input []M,
 	opts []model.Option, attempt int, phase GenerateSummaryPhase) (M, error) {
 
+	var zero M
+	if ctx.Err() != nil {
+		return zero, ctx.Err()
+	}
 	resp, err := chatModel.Generate(ctx, input, opts...)
 	if emitErr := m.emitGenerateSummaryEvent(ctx, attempt, phase, resp, err); emitErr != nil {
-		var zero M
 		return zero, emitErr
 	}
 	return resp, err
@@ -858,7 +900,16 @@ func (m *TypedMiddleware[M]) generateWithRetry(ctx context.Context, chatModel mo
 	)
 	for attempt := 1; attempt <= totalAttempts; attempt++ {
 		resp, err := m.generateAndEmit(ctx, chatModel, input, opts, attempt, GenerateSummaryPhasePrimary)
-		if !shouldRetry(ctx, resp, err) {
+		if ctx.Err() != nil {
+			var zero M
+			return zero, ctx.Err()
+		}
+		retry := shouldRetry(ctx, resp, err)
+		if ctx.Err() != nil {
+			var zero M
+			return zero, ctx.Err()
+		}
+		if !retry {
 			return resp, err
 		}
 
