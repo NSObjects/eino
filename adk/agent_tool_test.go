@@ -1329,3 +1329,40 @@ func TestAgentTool_InvokableRun_CustomEventAfterStreamedAnswer(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "ab", out)
 }
+
+func TestAgentTool_InvokableRun_ForwardsStreamWithTrailingAction(t *testing.T) {
+	ctx := context.Background()
+	agentTool := NewAgentTool(ctx, &customEventAfterStreamAgent{})
+	iter, gen := NewAsyncIteratorPair[*AgentEvent]()
+
+	type result struct {
+		output string
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		defer gen.Close()
+		out, err := agentTool.(tool.InvokableTool).InvokableRun(ctx, `{"request":"q"}`,
+			withAgentToolEventGenerator(gen), withAgentToolEnableStreaming(true))
+		done <- result{output: out, err: err}
+	}()
+
+	var forwarded string
+	var actions []any
+	for event, ok := iter.Next(); ok; event, ok = iter.Next() {
+		require.NoError(t, event.Err)
+		if event.Output != nil && event.Output.MessageOutput != nil {
+			msg, err := event.Output.MessageOutput.GetMessage()
+			require.NoError(t, err)
+			forwarded += msg.Content
+		}
+		if event.Action != nil && event.Action.CustomizedAction != nil {
+			actions = append(actions, event.Action.CustomizedAction)
+		}
+	}
+	got := <-done
+	require.NoError(t, got.err)
+	require.Equal(t, "ab", got.output)
+	require.Equal(t, "ab", forwarded)
+	require.Equal(t, []any{"audit complete"}, actions)
+}
