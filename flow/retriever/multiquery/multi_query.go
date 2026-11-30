@@ -47,9 +47,19 @@ var deduplicateFusion = func(ctx context.Context, docs [][]*schema.Document) ([]
 	var ret []*schema.Document
 	for i := range docs {
 		for j := range docs[i] {
-			if _, ok := m[docs[i][j].ID]; !ok {
-				m[docs[i][j].ID] = true
-				ret = append(ret, docs[i][j])
+			doc := docs[i][j]
+			if doc == nil {
+				return nil, fmt.Errorf("nil document at query %d, result %d", i, j)
+			}
+			// An empty ID does not establish identity. Preserve unidentified
+			// documents even when their content matches.
+			if doc.ID == "" {
+				ret = append(ret, doc)
+				continue
+			}
+			if _, ok := m[doc.ID]; !ok {
+				m[doc.ID] = true
+				ret = append(ret, doc)
 			}
 		}
 	}
@@ -153,7 +163,9 @@ type Config struct {
 	// Origin Retriever
 	OrigRetriever retriever.Retriever
 
-	// fusion docs recalled from multi retrievers, remove dup based on document id by default
+	// FusionFunc fuses recalled documents. By default, duplicate non-empty IDs
+	// retain the first document in query order; empty-ID documents are retained.
+	// Supply a custom function for content-based or source-specific deduplication.
 	FusionFunc func(ctx context.Context, docs [][]*schema.Document) ([]*schema.Document, error)
 }
 

@@ -116,3 +116,37 @@ func TestMultiQueryRetriever(t *testing.T) {
 		t.Fatal("default llm retrieve result is unexpected")
 	}
 }
+
+func TestDeduplicateFusionPreservesUnidentifiedDocuments(t *testing.T) {
+	ctx := context.Background()
+	first := &schema.Document{Content: "same", MetaData: map[string]any{"source": "a"}}
+	second := &schema.Document{Content: "same", MetaData: map[string]any{"source": "b"}}
+	empty := &schema.Document{}
+	identified := &schema.Document{ID: "1", Content: "first"}
+	duplicate := &schema.Document{ID: "1", Content: "duplicate"}
+	other := &schema.Document{ID: "2", Content: "same"}
+	got, err := deduplicateFusion(ctx, [][]*schema.Document{
+		{first, identified, empty},
+		nil,
+		{second, duplicate, other, first},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []*schema.Document{first, identified, empty, second, other, first}
+	if len(got) != len(want) {
+		t.Fatalf("got %d documents, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("document %d: got %p, want %p", i, got[i], want[i])
+		}
+	}
+}
+
+func TestDeduplicateFusionRejectsNilDocument(t *testing.T) {
+	got, err := deduplicateFusion(context.Background(), [][]*schema.Document{{{ID: "1"}, nil}})
+	if err == nil || got != nil {
+		t.Fatalf("expected error and no partial result, got %v, %v", got, err)
+	}
+}
