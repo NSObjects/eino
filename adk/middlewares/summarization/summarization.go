@@ -279,8 +279,8 @@ type TypedMiddleware[M adk.MessageType] struct {
 }
 
 func (m *TypedMiddleware[M]) Summarize(ctx context.Context, state *adk.TypedChatModelAgentState[M]) ([]M, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
 	}
 	beforeState := *state
 
@@ -307,8 +307,8 @@ func (m *TypedMiddleware[M]) Summarize(ctx context.Context, state *adk.TypedChat
 	if finalizer == nil {
 		finalizer = buildInternalFinalizer(m.cfg)
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
 	}
 	finalMsgs, err := finalizer(finalizeCtx, beforeState.Messages, rawSummary)
 	if ctx.Err() != nil {
@@ -342,8 +342,8 @@ func (m *TypedMiddleware[M]) Summarize(ctx context.Context, state *adk.TypedChat
 		}
 	}
 
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
 	}
 	return finalMsgs, nil
 }
