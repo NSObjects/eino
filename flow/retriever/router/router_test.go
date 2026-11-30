@@ -163,7 +163,7 @@ func TestRRFUnidentifiedDocuments(t *testing.T) {
 	}
 }
 
-func TestRRFSingleRetrieverPreservesOrder(t *testing.T) {
+func TestRRFSingleRetrieverPreservesUnidentifiedOccurrences(t *testing.T) {
 	doc := &schema.Document{}
 	want := []*schema.Document{{ID: "z"}, doc, {ID: "a"}, doc}
 	got, err := rrf(context.Background(), map[string][]*schema.Document{"single": want})
