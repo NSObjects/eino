@@ -259,3 +259,32 @@ func TestMCPToolResult_WithErrorCode(t *testing.T) {
 		assert.Contains(t, s, "internal server error")
 	})
 }
+
+func TestToolResultToMessageInputPartsKeepsSearchExtra(t *testing.T) {
+	search := &ToolSearchResult{Tools: []*ToolInfo{{Name: "lookup"}}}
+	url := "https://example.com/image.png"
+	extra := map[string]any{"trace_id": "search-1"}
+	result := &ToolResult{Parts: []ToolOutputPart{
+		{Type: ToolPartTypeToolSearchResult, ToolSearchResult: search, Extra: extra},
+		{Type: ToolPartTypeText, Text: "text", Extra: map[string]any{"source": "text"}},
+		{Type: ToolPartTypeImage, Image: &ToolOutputImage{MessagePartCommon: MessagePartCommon{URL: &url}}, Extra: map[string]any{"source": "image"}},
+	}}
+	parts, err := result.ToMessageInputParts()
+	require.NoError(t, err)
+	require.Len(t, parts, 3)
+	assert.Equal(t, ChatMessagePartTypeToolSearchResult, parts[0].Type)
+	assert.Same(t, search, parts[0].ToolSearchResult)
+	for i := range parts {
+		assert.Equal(t, result.Parts[i].Extra, parts[i].Extra)
+	}
+	parts[0].Extra["shared"] = true
+	assert.Equal(t, true, extra["shared"])
+
+	invalid := &ToolResult{Parts: []ToolOutputPart{
+		{Type: ToolPartTypeToolSearchResult, Extra: extra},
+	}}
+	parts, err = invalid.ToMessageInputParts()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "tool search result is nil")
+	assert.Nil(t, parts)
+}
