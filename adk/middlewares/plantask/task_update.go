@@ -263,7 +263,7 @@ func (t *taskUpdateTool) updateDependencies(ctx context.Context, taskData *task,
 				return nil, fmt.Errorf("%s validate blocked task ID failed, err: invalid format: %s", TaskUpdateToolName, blockedTaskID)
 			}
 			if _, exists := taskMap[blockedTaskID]; !exists {
-				return nil, fmt.Errorf("%s blocked task #%s not found", TaskUpdateToolName, blockedTaskID)
+				return nil, fmt.Errorf("%s update Task #%s blocks failed, err: blocked task #%s not found", TaskUpdateToolName, params.TaskID, blockedTaskID)
 			}
 			if hasCyclicDependency(taskMap, params.TaskID, blockedTaskID) {
 				return nil, fmt.Errorf("%s adding Task #%s to blocks of Task #%s would create a cyclic dependency", TaskUpdateToolName, blockedTaskID, params.TaskID)
@@ -278,7 +278,7 @@ func (t *taskUpdateTool) updateDependencies(ctx context.Context, taskData *task,
 				return nil, fmt.Errorf("%s validate blocking task ID failed, err: invalid format: %s", TaskUpdateToolName, blockingTaskID)
 			}
 			if _, exists := taskMap[blockingTaskID]; !exists {
-				return nil, fmt.Errorf("%s blocking task #%s not found", TaskUpdateToolName, blockingTaskID)
+				return nil, fmt.Errorf("%s update Task #%s blockedBy failed, err: blocking task #%s not found", TaskUpdateToolName, params.TaskID, blockingTaskID)
 			}
 			if hasCyclicDependency(taskMap, blockingTaskID, params.TaskID) {
 				return nil, fmt.Errorf("%s adding Task #%s to blockedBy of Task #%s would create a cyclic dependency", TaskUpdateToolName, blockingTaskID, params.TaskID)
