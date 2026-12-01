@@ -190,57 +190,11 @@ func (t *taskUpdateTool) InvokableRun(ctx context.Context, argumentsInJSON strin
 		updatedFields = append(updatedFields, "status")
 	}
 	if len(params.AddBlocks) > 0 || len(params.AddBlockedBy) > 0 {
-		tasks, listErr := listTasks(ctx, t.Backend, t.BaseDir)
-		if listErr != nil {
-			return "", fmt.Errorf("%s list tasks failed, err: %w", TaskUpdateToolName, listErr)
+		fields, depErr := t.updateDependencies(ctx, taskData, params)
+		if depErr != nil {
+			return "", depErr
 		}
-		taskMap := make(map[string]*task, len(tasks))
-		for _, tk := range tasks {
-			taskMap[tk.ID] = tk
-		}
-		taskMap[params.TaskID] = taskData
-
-		if len(params.AddBlocks) > 0 {
-			for _, blockedTaskID := range params.AddBlocks {
-				if !isValidTaskID(blockedTaskID) {
-					return "", fmt.Errorf("%s validate blocked task ID failed, err: invalid format: %s", TaskUpdateToolName, blockedTaskID)
-				}
-				if _, exists := taskMap[blockedTaskID]; !exists {
-					return "", fmt.Errorf("%s blocked task #%s not found", TaskUpdateToolName, blockedTaskID)
-				}
-				if hasCyclicDependency(taskMap, params.TaskID, blockedTaskID) {
-					return "", fmt.Errorf("%s adding Task #%s to blocks of Task #%s would create a cyclic dependency", TaskUpdateToolName, blockedTaskID, params.TaskID)
-				}
-			}
-			taskData.Blocks = appendUnique(taskData.Blocks, params.AddBlocks...)
-			updatedFields = append(updatedFields, "blocks")
-		}
-		if len(params.AddBlockedBy) > 0 {
-			for _, blockingTaskID := range params.AddBlockedBy {
-				if !isValidTaskID(blockingTaskID) {
-					return "", fmt.Errorf("%s validate blocking task ID failed, err: invalid format: %s", TaskUpdateToolName, blockingTaskID)
-				}
-				if _, exists := taskMap[blockingTaskID]; !exists {
-					return "", fmt.Errorf("%s blocking task #%s not found", TaskUpdateToolName, blockingTaskID)
-				}
-				if hasCyclicDependency(taskMap, blockingTaskID, params.TaskID) {
-					return "", fmt.Errorf("%s adding Task #%s to blockedBy of Task #%s would create a cyclic dependency", TaskUpdateToolName, blockingTaskID, params.TaskID)
-				}
-			}
-			taskData.BlockedBy = appendUnique(taskData.BlockedBy, params.AddBlockedBy...)
-			updatedFields = append(updatedFields, "blockedBy")
-		}
-		// Both dependency sets are valid; now persist their reciprocal edges.
-		for _, blockedTaskID := range params.AddBlocks {
-			if addErr := t.addBlockedByToTask(ctx, blockedTaskID, params.TaskID); addErr != nil {
-				return "", fmt.Errorf("%s update Task #%s blocks failed, err: %w", TaskUpdateToolName, params.TaskID, addErr)
-			}
-		}
-		for _, blockingTaskID := range params.AddBlockedBy {
-			if addErr := t.addBlocksToTask(ctx, blockingTaskID, params.TaskID); addErr != nil {
-				return "", fmt.Errorf("%s update Task #%s blockedBy failed, err: %w", TaskUpdateToolName, params.TaskID, addErr)
-			}
-		}
+		updatedFields = append(updatedFields, fields...)
 	}
 	if params.Owner != "" {
 		taskData.Owner = params.Owner
@@ -289,6 +243,62 @@ func (t *taskUpdateTool) InvokableRun(ctx context.Context, argumentsInJSON strin
 	}
 
 	return jsonResp, nil
+}
+
+func (t *taskUpdateTool) updateDependencies(ctx context.Context, taskData *task, params *taskUpdateArgs) ([]string, error) {
+	var updatedFields []string
+	tasks, listErr := listTasks(ctx, t.Backend, t.BaseDir)
+	if listErr != nil {
+		return nil, fmt.Errorf("%s list tasks failed, err: %w", TaskUpdateToolName, listErr)
+	}
+	taskMap := make(map[string]*task, len(tasks))
+	for _, tk := range tasks {
+		taskMap[tk.ID] = tk
+	}
+	taskMap[params.TaskID] = taskData
+
+	if len(params.AddBlocks) > 0 {
+		for _, blockedTaskID := range params.AddBlocks {
+			if !isValidTaskID(blockedTaskID) {
+				return nil, fmt.Errorf("%s validate blocked task ID failed, err: invalid format: %s", TaskUpdateToolName, blockedTaskID)
+			}
+			if _, exists := taskMap[blockedTaskID]; !exists {
+				return nil, fmt.Errorf("%s blocked task #%s not found", TaskUpdateToolName, blockedTaskID)
+			}
+			if hasCyclicDependency(taskMap, params.TaskID, blockedTaskID) {
+				return nil, fmt.Errorf("%s adding Task #%s to blocks of Task #%s would create a cyclic dependency", TaskUpdateToolName, blockedTaskID, params.TaskID)
+			}
+		}
+		taskData.Blocks = appendUnique(taskData.Blocks, params.AddBlocks...)
+		updatedFields = append(updatedFields, "blocks")
+	}
+	if len(params.AddBlockedBy) > 0 {
+		for _, blockingTaskID := range params.AddBlockedBy {
+			if !isValidTaskID(blockingTaskID) {
+				return nil, fmt.Errorf("%s validate blocking task ID failed, err: invalid format: %s", TaskUpdateToolName, blockingTaskID)
+			}
+			if _, exists := taskMap[blockingTaskID]; !exists {
+				return nil, fmt.Errorf("%s blocking task #%s not found", TaskUpdateToolName, blockingTaskID)
+			}
+			if hasCyclicDependency(taskMap, blockingTaskID, params.TaskID) {
+				return nil, fmt.Errorf("%s adding Task #%s to blockedBy of Task #%s would create a cyclic dependency", TaskUpdateToolName, blockingTaskID, params.TaskID)
+			}
+		}
+		taskData.BlockedBy = appendUnique(taskData.BlockedBy, params.AddBlockedBy...)
+		updatedFields = append(updatedFields, "blockedBy")
+	}
+	// Both dependency sets are valid; now persist their reciprocal edges.
+	for _, blockedTaskID := range params.AddBlocks {
+		if addErr := t.addBlockedByToTask(ctx, blockedTaskID, params.TaskID); addErr != nil {
+			return nil, fmt.Errorf("%s update Task #%s blocks failed, err: %w", TaskUpdateToolName, params.TaskID, addErr)
+		}
+	}
+	for _, blockingTaskID := range params.AddBlockedBy {
+		if addErr := t.addBlocksToTask(ctx, blockingTaskID, params.TaskID); addErr != nil {
+			return nil, fmt.Errorf("%s update Task #%s blockedBy failed, err: %w", TaskUpdateToolName, params.TaskID, addErr)
+		}
+	}
+	return updatedFields, nil
 }
 
 func (t *taskUpdateTool) removeTaskFromDependencies(ctx context.Context, deletedTaskID string) error {
