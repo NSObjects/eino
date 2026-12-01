@@ -1555,3 +1555,37 @@ func TestEnhancedToolPriority(t *testing.T) {
 		assert.Contains(t, output[0].UserInputMultiContent[0].Text, "enhanced result")
 	})
 }
+
+func TestChainInvokeRepeatedMultimodalToolResult(t *testing.T) {
+	ctx := context.Background()
+	first, second := "https://example.com/first.png", "https://example.com/second.png"
+	parts := []schema.ToolOutputPart{
+		{Type: schema.ToolPartTypeImage, Image: &schema.ToolOutputImage{MessagePartCommon: schema.MessagePartCommon{URL: &first}}},
+		{Type: schema.ToolPartTypeText, Text: "between"},
+		{Type: schema.ToolPartTypeImage, Image: &schema.ToolOutputImage{MessagePartCommon: schema.MessagePartCommon{URL: &second}}},
+	}
+	streamTool := &enhancedStreamableTool{
+		info: &schema.ToolInfo{Name: "multimodal_stream", Desc: "test multimodal stream"},
+		fn: func(context.Context, *schema.ToolArgument) (*schema.StreamReader[*schema.ToolResult], error) {
+			return schema.StreamReaderFromArray([]*schema.ToolResult{
+				{Parts: parts},
+				{Parts: []schema.ToolOutputPart{{Type: schema.ToolPartTypeText, Text: "done"}}},
+			}), nil
+		},
+	}
+	node, err := NewToolNode(ctx, &ToolsNodeConfig{Tools: []tool.BaseTool{streamTool}})
+	require.NoError(t, err)
+	runner, err := NewChain[*schema.Message, []*schema.Message]().AppendToolsNode(node).Compile(ctx)
+	require.NoError(t, err)
+	input := schema.AssistantMessage("", []schema.ToolCall{
+		{ID: "multimodal-call", Function: schema.FunctionCall{Name: "multimodal_stream", Arguments: "{}"}},
+	})
+	output, err := runner.Invoke(ctx, input)
+	require.NoError(t, err)
+	require.Len(t, output, 1)
+	assert.Equal(t, schema.Tool, output[0].Role)
+	assert.Equal(t, "multimodal-call", output[0].ToolCallID)
+	expected, err := (&schema.ToolResult{Parts: append(append([]schema.ToolOutputPart(nil), parts...), schema.ToolOutputPart{Type: schema.ToolPartTypeText, Text: "done"})}).ToMessageInputParts()
+	require.NoError(t, err)
+	assert.Equal(t, expected, output[0].UserInputMultiContent)
+}
