@@ -2616,3 +2616,35 @@ func TestConcatUserMultiContentExtraBoundaries(t *testing.T) {
 		assert.Nil(t, got)
 	})
 }
+
+func TestConcatToolResultsRepeatedNonTextInChunk(t *testing.T) {
+	first, second := "https://example.com/first", "https://example.com/second"
+	a, z := MessagePartCommon{URL: &first}, MessagePartCommon{URL: &second}
+	cases := []struct {
+		name          string
+		first, second ToolOutputPart
+	}{
+		{"image", ToolOutputPart{Type: ToolPartTypeImage, Image: &ToolOutputImage{MessagePartCommon: a}}, ToolOutputPart{Type: ToolPartTypeImage, Image: &ToolOutputImage{MessagePartCommon: z}}},
+		{"audio", ToolOutputPart{Type: ToolPartTypeAudio, Audio: &ToolOutputAudio{MessagePartCommon: a}}, ToolOutputPart{Type: ToolPartTypeAudio, Audio: &ToolOutputAudio{MessagePartCommon: z}}},
+		{"video", ToolOutputPart{Type: ToolPartTypeVideo, Video: &ToolOutputVideo{MessagePartCommon: a}}, ToolOutputPart{Type: ToolPartTypeVideo, Video: &ToolOutputVideo{MessagePartCommon: z}}},
+		{"file", ToolOutputPart{Type: ToolPartTypeFile, File: &ToolOutputFile{MessagePartCommon: a}}, ToolOutputPart{Type: ToolPartTypeFile, File: &ToolOutputFile{MessagePartCommon: z}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			middle := ToolOutputPart{Type: ToolPartTypeText, Text: "between"}
+			parts := []ToolOutputPart{tc.first, middle, tc.second}
+			chunk := &ToolResult{Parts: parts}
+			result, err := ConcatToolResults([]*ToolResult{nil, {}, chunk, nil})
+			if !assert.NoError(t, err) || !assert.NotNil(t, result) {
+				return
+			}
+			assert.Equal(t, parts, result.Parts)
+
+			result, err = ConcatToolResults([]*ToolResult{chunk, nil, {}, {Parts: []ToolOutputPart{tc.second}}})
+			assert.Nil(t, result)
+			if assert.Error(t, err) {
+				assert.Contains(t, err.Error(), "chunk 0 and chunk 3")
+			}
+		})
+	}
+}
