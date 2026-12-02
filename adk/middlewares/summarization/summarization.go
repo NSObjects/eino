@@ -168,6 +168,7 @@ type TokenCounterInput = TypedTokenCounterInput[*schema.Message]
 // Summarization triggers if ANY of the set conditions is met.
 type TriggerCondition struct {
 	// ContextTokens triggers summarization when total token count exceeds this threshold.
+	// Zero disables this condition when TriggerCondition is explicitly configured.
 	ContextTokens int
 	// ContextMessages triggers summarization when total messages count exceeds this threshold.
 	ContextMessages int
@@ -374,9 +375,13 @@ func (m *TypedMiddleware[M]) BeforeModelRewriteState(ctx context.Context, state 
 }
 
 func (m *TypedMiddleware[M]) shouldSummarize(ctx context.Context, input *TypedTokenCounterInput[M]) (bool, error) {
-	if m.cfg.Trigger != nil && m.cfg.Trigger.ContextMessages > 0 {
-		if len(input.Messages) > m.cfg.Trigger.ContextMessages {
+	if m.cfg.Trigger != nil {
+		if m.cfg.Trigger.ContextMessages > 0 && len(input.Messages) > m.cfg.Trigger.ContextMessages {
 			return true, nil
+		}
+		// An explicitly configured zero token threshold disables the token condition.
+		if m.cfg.Trigger.ContextTokens == 0 {
+			return false, nil
 		}
 	}
 	tokens, err := m.countTokens(ctx, input)
