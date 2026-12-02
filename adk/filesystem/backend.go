@@ -181,6 +181,8 @@ type EditRequest struct {
 type FileContentPartType string
 
 const (
+	// FileContentPartTypeText represents a UTF-8 text part.
+	FileContentPartTypeText FileContentPartType = "text"
 	// FileContentPartTypeImage represents an image part (e.g. PNG, JPG).
 	FileContentPartTypeImage FileContentPartType = "image"
 	// FileContentPartTypePDF represents a file part (e.g. PDF).
@@ -195,10 +197,10 @@ type FileContentPart struct {
 	Type FileContentPartType
 
 	// MIMEType is the MIME type of the content (e.g. "image/png", "application/pdf").
-	// Required.
+	// Required for image and PDF parts; optional for text.
 	MIMEType string
 
-	// Data is the raw binary content.
+	// Data is the raw content (UTF-8 bytes for text parts).
 	// Required.
 	Data []byte
 }
@@ -213,19 +215,19 @@ type FileContent struct {
 //
 // FileContent and Parts are mutually exclusive (one-of):
 //   - Set FileContent for plain text results (same as a normal Read).
-//   - Set Parts for multimodal results (images, PDFs, etc.).
+//   - Set Parts for multimodal results (text, images, PDFs, etc.).
 //
 // When Parts is non-empty, FileContent is ignored.
 type MultiFileContent struct {
 	*FileContent
 
-	// Parts holds multimodal output parts (e.g. image, PDF).
+	// Parts holds multimodal output parts (e.g. text, image, PDF).
 	Parts []FileContentPart
 }
 
 // MultiModalReader is an optional extension interface for Backend.
 // Backends that implement this interface support multimodal file reading,
-// returning structured parts (images, PDFs) instead of plain text.
+// returning structured parts (text, images, PDFs) instead of plain text.
 //
 // For large file handling, there are two approaches to control output size:
 //   - Implement size control within MultiModalRead (e.g. reject files exceeding a threshold,
