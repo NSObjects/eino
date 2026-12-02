@@ -18,6 +18,7 @@ package skill
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -191,23 +192,36 @@ Content 2`,
 		assert.Contains(t, names, "skill-2")
 	})
 
-	t.Run("invalid SKILL.md returns error", func(t *testing.T) {
+	t.Run("malformed skill files are skipped with warnings", func(t *testing.T) {
 		fsBackend := filesystem.NewInMemoryBackend()
-		_ = fsBackend.Write(ctx, &filesystem.WriteRequest{
-			FilePath: "/skills/invalid-skill/SKILL.md",
-			Content:  `No frontmatter here`,
-		})
-
+		for path, content := range map[string]string{
+			"/skills/bad-delimiter/SKILL.md": "No frontmatter here",
+			"/skills/bad-yaml/SKILL.md":      "---\nname: [invalid yaml\n---\nContent",
+			"/skills/good/SKILL.md":          "---\nname: good\ndescription: Valid skill\n---\nContent",
+		} {
+			require.NoError(t, fsBackend.Write(ctx, &filesystem.WriteRequest{FilePath: path, Content: content}))
+		}
+		warnings := map[string]error{}
 		backend, err := NewBackendFromFilesystem(ctx, &BackendFromFilesystemConfig{
 			Backend: fsBackend,
 			BaseDir: "/skills",
+			OnLoadWarning: func(path string, err error) {
+				warnings[path] = err
+			},
 		})
 		require.NoError(t, err)
-
 		skills, err := backend.List(ctx)
-		assert.Error(t, err)
-		assert.Nil(t, skills)
-		assert.Contains(t, err.Error(), "failed to load skill")
+		require.NoError(t, err)
+		require.Len(t, skills, 1)
+		assert.Equal(t, "good", skills[0].Name)
+		require.Len(t, warnings, 2)
+		require.ErrorContains(t, warnings["/skills/bad-delimiter/SKILL.md"], "failed to parse frontmatter")
+		require.ErrorContains(t, warnings["/skills/bad-yaml/SKILL.md"], "failed to unmarshal frontmatter")
+		got, err := backend.Get(ctx, "good")
+		require.NoError(t, err)
+		assert.Equal(t, "Content", got.Content)
+		_, err = backend.Get(ctx, "bad-yaml")
+		require.ErrorContains(t, err, "skill not found")
 	})
 
 	t.Run("non-existent baseDir returns empty list", func(t *testing.T) {
@@ -497,4 +511,33 @@ description: desc
 		assert.NoError(t, err)
 		assert.Equal(t, "Content with whitespace", skill.Content)
 	})
+}
+
+type skillReadFailureBackend struct {
+	filesystem.Backend
+}
+
+func (b *skillReadFailureBackend) Read(context.Context, *filesystem.ReadRequest) (*filesystem.FileContent, error) {
+	return nil, errors.New("read unavailable")
+}
+
+func TestFilesystemBackendReadFailureIsNotSkipped(t *testing.T) {
+	ctx := context.Background()
+	fs := filesystem.NewInMemoryBackend()
+	require.NoError(t, fs.Write(ctx, &filesystem.WriteRequest{
+		FilePath: "/skills/good/SKILL.md",
+		Content:  "---\nname: good\n---\nContent",
+	}))
+	backend, err := NewBackendFromFilesystem(ctx, &BackendFromFilesystemConfig{
+		Backend: &skillReadFailureBackend{Backend: fs},
+		BaseDir: "/skills",
+		OnLoadWarning: func(path string, err error) {
+			t.Fatalf("unexpected warning for %s: %v", path, err)
+		},
+	})
+	require.NoError(t, err)
+	_, err = backend.List(ctx)
+	require.ErrorContains(t, err, "read unavailable")
+	_, err = backend.Get(ctx, "good")
+	require.ErrorContains(t, err, "read unavailable")
 }
