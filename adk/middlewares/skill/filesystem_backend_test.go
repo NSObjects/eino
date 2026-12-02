@@ -202,12 +202,11 @@ Content 2`,
 			require.NoError(t, fsBackend.Write(ctx, &filesystem.WriteRequest{FilePath: path, Content: content}))
 		}
 		warnings := map[string]error{}
-		backend, err := NewBackendFromFilesystem(ctx, &BackendFromFilesystemConfig{
+		backend, err := NewBackendFromFilesystemWithWarning(ctx, &BackendFromFilesystemConfig{
 			Backend: fsBackend,
 			BaseDir: "/skills",
-			OnLoadWarning: func(path string, err error) {
-				warnings[path] = err
-			},
+		}, func(path string, err error) {
+			warnings[path] = err
 		})
 		require.NoError(t, err)
 		skills, err := backend.List(ctx)
@@ -528,16 +527,41 @@ func TestFilesystemBackendReadFailureIsNotSkipped(t *testing.T) {
 		FilePath: "/skills/good/SKILL.md",
 		Content:  "---\nname: good\n---\nContent",
 	}))
-	backend, err := NewBackendFromFilesystem(ctx, &BackendFromFilesystemConfig{
+	backend, err := NewBackendFromFilesystemWithWarning(ctx, &BackendFromFilesystemConfig{
 		Backend: &skillReadFailureBackend{Backend: fs},
 		BaseDir: "/skills",
-		OnLoadWarning: func(path string, err error) {
-			t.Fatalf("unexpected warning for %s: %v", path, err)
-		},
+	}, func(path string, err error) {
+		t.Fatalf("unexpected warning for %s: %v", path, err)
 	})
 	require.NoError(t, err)
 	_, err = backend.List(ctx)
 	require.ErrorContains(t, err, "read unavailable")
 	_, err = backend.Get(ctx, "good")
 	require.ErrorContains(t, err, "read unavailable")
+}
+
+func TestBackendFromFilesystemConfigRemainsComparable(t *testing.T) {
+	cfg := BackendFromFilesystemConfig{
+		Backend: filesystem.NewInMemoryBackend(),
+		BaseDir: "/skills",
+	}
+	configs := map[BackendFromFilesystemConfig]bool{cfg: true}
+	assert.True(t, configs[cfg])
+	}
+
+func TestFilesystemBackendDefaultSkipsMalformedSkill(t *testing.T) {
+	ctx := context.Background()
+	fs := filesystem.NewInMemoryBackend()
+	require.NoError(t, fs.Write(ctx, &filesystem.WriteRequest{
+		FilePath: "/skills/bad/SKILL.md",
+		Content:  "No frontmatter",
+	}))
+	backend, err := NewBackendFromFilesystem(ctx, &BackendFromFilesystemConfig{
+		Backend: fs,
+		BaseDir: "/skills",
+	})
+	require.NoError(t, err)
+	skills, err := backend.List(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, skills)
 }
