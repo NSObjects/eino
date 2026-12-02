@@ -44,16 +44,19 @@ type BackendFromFilesystemConfig struct {
 	// BaseDir is the base directory where skill directories are located.
 	// Each skill should be in a subdirectory containing a SKILL.md file.
 	BaseDir string
-
-	// OnLoadWarning is an optional callback invoked when a malformed SKILL.md
-	// file is skipped during loading. If nil, warnings are logged via log.Printf.
-	OnLoadWarning func(filePath string, err error)
 }
 
 // NewBackendFromFilesystem creates a new Backend implementation that reads skills from a filesystem.
 // It searches for SKILL.md files in immediate subdirectories of the configured BaseDir.
 // Only first-level subdirectories are scanned; deeply nested SKILL.md files are ignored.
-func NewBackendFromFilesystem(_ context.Context, config *BackendFromFilesystemConfig) (Backend, error) {
+func NewBackendFromFilesystem(ctx context.Context, config *BackendFromFilesystemConfig) (Backend, error) {
+	return NewBackendFromFilesystemWithWarning(ctx, config, nil)
+}
+
+// NewBackendFromFilesystemWithWarning creates a filesystem skill backend with
+// an optional warning callback for skipped malformed skill files.
+// A nil callback logs warnings using the standard logger.
+func NewBackendFromFilesystemWithWarning(_ context.Context, config *BackendFromFilesystemConfig, onLoadWarning func(filePath string, err error)) (Backend, error) {
 	if config == nil {
 		return nil, fmt.Errorf("config is required")
 	}
@@ -64,7 +67,6 @@ func NewBackendFromFilesystem(_ context.Context, config *BackendFromFilesystemCo
 		return nil, fmt.Errorf("baseDir is required")
 	}
 
-	onLoadWarning := config.OnLoadWarning
 	if onLoadWarning == nil {
 		onLoadWarning = func(filePath string, err error) {
 			log.Printf("[skill] warning: %s: %v", filePath, err)
