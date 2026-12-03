@@ -19,11 +19,14 @@ package plantask
 import (
 	"context"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/bytedance/sonic"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestTaskListTool(t *testing.T) {
@@ -57,4 +60,37 @@ func TestTaskListTool(t *testing.T) {
 	assert.Contains(t, result, "[blocked by #2]")
 	assert.Contains(t, result, "#2 ["+taskStatusInProgress+"] Task 2")
 	assert.Contains(t, result, "[owner: agent1]")
+}
+
+func TestTaskListNumericOrder(t *testing.T) {
+	ctx := context.Background()
+	backend := newInMemoryBackend()
+	baseDir := filepath.Clean("/tmp/tasks")
+	for _, id := range []string{"11", "2", "10", "1", "3", "9223372036854775808"} {
+		data, err := sonic.MarshalString(&task{ID: id, Subject: "Task " + id, Status: taskStatusPending})
+		require.NoError(t, err)
+		require.NoError(t, backend.Write(ctx, &WriteRequest{
+			FilePath: filepath.Join(baseDir, id+".json"), Content: data,
+		}))
+	}
+	result, err := newTaskListTool(backend, baseDir, &sync.Mutex{}).InvokableRun(ctx, "{}")
+	require.NoError(t, err)
+	last := -1
+	for _, id := range []string{"1", "2", "3", "10", "11", "9223372036854775808"} {
+		pos := strings.Index(result, "#"+id+" [")
+		require.Greater(t, pos, last)
+		last = pos
+	}
+}
+
+func TestTaskIDLessTotalOrder(t *testing.T) {
+	ids := []string{"invalid", "9223372036854775808", "2", "01", "10", "1", "00", "", "0", "9223372036854775807", "02", "-1"}
+	want := []string{"0", "00", "01", "1", "02", "2", "10", "9223372036854775807", "9223372036854775808", "", "-1", "invalid"}
+	sort.Slice(ids, func(i, j int) bool { return taskIDLess(ids[i], ids[j]) })
+	require.Equal(t, want, ids)
+	for i, a := range want {
+		for j, b := range want {
+			assert.Equal(t, i < j, taskIDLess(a, b), "%q vs %q", a, b)
+		}
+	}
 }

@@ -90,12 +90,31 @@ func listTasks(ctx context.Context, backend Backend, baseDir string) ([]*task, e
 		tasks = append(tasks, taskData)
 	}
 
-	// sort tasks by ID
+	// Sort decimal IDs by numeric value, without integer overflow.
 	sort.Slice(tasks, func(i, j int) bool {
-		return tasks[i].ID < tasks[j].ID
+		return taskIDLess(tasks[i].ID, tasks[j].ID)
 	})
 
 	return tasks, nil
+}
+
+// taskIDLess defines a total order: valid decimal IDs first, then malformed
+// IDs in lexical order. Equal numeric values are ordered by their original IDs.
+func taskIDLess(a, b string) bool {
+	aValid, bValid := isValidTaskID(a), isValidTaskID(b)
+	if aValid != bValid {
+		return aValid
+	}
+	if aValid {
+		x, y := strings.TrimLeft(a, "0"), strings.TrimLeft(b, "0")
+		if len(x) != len(y) {
+			return len(x) < len(y)
+		}
+		if x != y {
+			return x < y
+		}
+	}
+	return a < b
 }
 
 func (t *taskListTool) InvokableRun(ctx context.Context, argumentsInJSON string, opts ...tool.Option) (string, error) {
