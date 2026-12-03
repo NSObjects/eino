@@ -575,6 +575,47 @@ func TestMiddlewareShouldSummarize(t *testing.T) {
 		assert.False(t, triggered)
 	})
 
+	t.Run("message-only trigger skips token counting below and at threshold", func(t *testing.T) {
+		mw := &TypedMiddleware[*schema.Message]{
+			cfg: &Config{
+				Trigger: &TriggerCondition{ContextMessages: 2},
+				TokenCounter: func(context.Context, *TokenCounterInput) (int, error) {
+					t.Fatal("disabled token condition must not count tokens")
+					return 0, nil
+				},
+			},
+		}
+		input := &TokenCounterInput{
+			Messages: []adk.Message{schema.UserMessage(strings.Repeat("a", 100))},
+		}
+		triggered, err := mw.shouldSummarize(ctx, input)
+		require.NoError(t, err)
+		assert.False(t, triggered)
+
+		input.Messages = append(input.Messages, schema.UserMessage("second"))
+		triggered, err = mw.shouldSummarize(ctx, input)
+		require.NoError(t, err)
+		assert.False(t, triggered)
+
+		input.Messages = append(input.Messages, schema.UserMessage("third"))
+		triggered, err = mw.shouldSummarize(ctx, input)
+		require.NoError(t, err)
+		assert.True(t, triggered)
+	})
+
+	t.Run("token condition remains active below message threshold", func(t *testing.T) {
+		mw := &TypedMiddleware[*schema.Message]{
+			cfg: &Config{
+				Trigger: &TriggerCondition{ContextMessages: 3, ContextTokens: 10},
+			},
+		}
+		triggered, err := mw.shouldSummarize(ctx, &TokenCounterInput{
+			Messages: []adk.Message{schema.UserMessage(strings.Repeat("a", 100))},
+		})
+		require.NoError(t, err)
+		assert.True(t, triggered)
+	})
+
 	t.Run("returns true when over threshold", func(t *testing.T) {
 		mw := &TypedMiddleware[*schema.Message]{
 			cfg: &Config{
