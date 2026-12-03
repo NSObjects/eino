@@ -29,7 +29,7 @@ func TestTruncateStringRuneBoundaries(t *testing.T) {
 	}{
 		{"hello", 10, "hello"},
 		{"hello", 5, "hello"},
-		{"hello", 3, "hel..."},
+		{"abcdef", 3, "abc..."},
 		{"你好世界", 4, "你好世界"},
 		{"你好世界", 3, "你好世..."},
 		{"a😀中b", 3, "a😀中..."},
