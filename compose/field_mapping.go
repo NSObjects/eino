@@ -640,17 +640,11 @@ func isToAll(mappings []*FieldMapping) bool {
 }
 
 func validateStructOrMap(t reflect.Type) bool {
-	switch t.Kind() {
-	case reflect.Map:
-		return true
-	case reflect.Ptr:
+	// Match the pointer traversal used by checkAndExtractFieldType.
+	for t.Kind() == reflect.Ptr {
 		t = t.Elem()
-		fallthrough
-	case reflect.Struct:
-		return true
-	default:
-		return false
 	}
+	return t.Kind() == reflect.Struct || t.Kind() == reflect.Map
 }
 
 func validateFieldMapping(predecessorType reflect.Type, successorType reflect.Type, mappings []*FieldMapping) (
