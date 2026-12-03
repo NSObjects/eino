@@ -952,7 +952,7 @@ func TestLegacyInterrupt(t *testing.T) {
 	// create a lambda as a composite node, within the lambda invokes the two sub-processes.
 	// create the graph, add lambda node and invoke it.
 	// after verifying the interrupt points, just invokes again without explicit resume.
-	// verify the same interrupt IDs again.
+	// verify the same interrupt addresses again; IDs belong to the latest checkpoint.
 	// then finally Resume() the graph.
 
 	// 1. Define the sub-processes that use legacy and modern interrupts
@@ -1051,12 +1051,10 @@ func TestLegacyInterrupt(t *testing.T) {
 	assert.Len(t, info.InterruptContexts, 3) // Only the 3 root causes
 
 	found := make(map[string]any)
-	addrToID := make(map[string]string)
 	var parentCtx *InterruptCtx
 	for _, iCtx := range info.InterruptContexts {
 		addrStr := iCtx.Address.String()
 		found[addrStr] = iCtx.Info
-		addrToID[addrStr] = iCtx.ID
 		assert.True(t, iCtx.IsRootCause)
 		// Check parent
 		assert.NotNil(t, iCtx.Parent)
@@ -1086,17 +1084,25 @@ func TestLegacyInterrupt(t *testing.T) {
 	assert.True(t, isInterrupt2)
 	assert.Len(t, info2.InterruptContexts, 3, "Should have the same number of interrupts on re-run")
 
-	// 7. Third invocation - Resume all three interrupt points with specific data
+	// Resume using the IDs from the most recent interrupt, not the previous
+	// checkpoint. IDs are opaque and can change when a component re-interrupts.
+	addrToID := make(map[string]string)
+	for _, iCtx := range info2.InterruptContexts {
+		addrToID[iCtx.Address.String()] = iCtx.ID
+	}
+	for _, addr := range []string{expectedID1, expectedID2, expectedID3} {
+		assert.NotEmpty(t, addrToID[addr])
+	}
+
 	resumeData := map[string]any{
 		addrToID[expectedID1]: "output1",
 		addrToID[expectedID2]: "output2",
 		addrToID[expectedID3]: "output3",
 	}
 	resumeCtx := BatchResumeWithData(context.Background(), resumeData)
-	// TODO: The legacy interrupt wrapping does not currently work correctly with BatchResumeWithData.
-	// The graph re-interrupts instead of completing. This should be fixed in the core framework.
-	_, err = compiledGraph.Invoke(resumeCtx, "input", WithCheckPointID(checkPointID))
-	assert.Error(t, err)
+	finalOutput, err := compiledGraph.Invoke(resumeCtx, "input", WithCheckPointID(checkPointID))
+	assert.NoError(t, err)
+	assert.Equal(t, "output1output2output3 ", finalOutput)
 }
 
 type wrapperToolForTest struct {
