@@ -17,13 +17,11 @@
 package filesystem
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/slongfield/pyfmt"
 
@@ -154,25 +152,22 @@ func concatString(sr *schema.StreamReader[string]) (string, error) {
 }
 
 func formatToolMessage(s string) string {
-	reader := bufio.NewScanner(strings.NewReader(s))
 	var b strings.Builder
 
-	lineNum := 1
-	for reader.Scan() {
-		if lineNum > 10 {
-			break
+	for lineNum := 1; lineNum <= 10 && s != ""; lineNum++ {
+		line, rest, _ := strings.Cut(s, "\n")
+		s = rest
+		line = strings.TrimSuffix(line, "\r")
+		// Retain at most 1000 runes without copying the entire oversized line.
+		count := 0
+		for i := range line {
+			if count == 1000 {
+				line = line[:i]
+				break
+			}
+			count++
 		}
-		line := reader.Text()
-
-		if utf8.RuneCountInString(line) > 1000 {
-			runes := []rune(line)
-			line = string(runes[:1000])
-		}
-
-		b.WriteString(fmt.Sprintf("%d: %s\n", lineNum, line))
-
-		lineNum++
+		fmt.Fprintf(&b, "%d: %s\n", lineNum, line)
 	}
-
 	return b.String()
 }
