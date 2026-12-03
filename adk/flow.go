@@ -508,6 +508,12 @@ func (a *flowAgent) run(
 		if !ok {
 			break
 		}
+		if event == nil {
+			errEvent := &AgentEvent{Err: fmt.Errorf("agent '%s' returned nil event", a.Name(ctx))}
+			cbGen.Send(copyTypedAgentEvent(errEvent))
+			generator.Send(errEvent)
+			return
+		}
 
 		// RunPath ownership: the eino framework sets RunPath exactly once.
 		// If event.RunPath is already set (e.g., by agentTool), we don't modify it.
@@ -752,6 +758,12 @@ func (a *typedFlowAgent[M]) run(
 		event, ok := aIter.Next()
 		if !ok {
 			break
+		}
+		if event == nil {
+			errEvent := &TypedAgentEvent[M]{Err: fmt.Errorf("agent '%s' returned nil event", a.Name(ctx))}
+			agenticCbGen.Send(any(copyTypedAgentEvent(errEvent)).(*TypedAgentEvent[*schema.AgenticMessage]))
+			generator.Send(errEvent)
+			return
 		}
 
 		if len(event.RunPath) == 0 {
