@@ -19,6 +19,7 @@ package openai
 import (
 	"fmt"
 	"sort"
+	"strings"
 )
 
 type ResponseMetaExtension struct {
@@ -168,15 +169,14 @@ func ConcatAssistantGenTextExtensions(chunks []*AssistantGenTextExtension) (*Ass
 		ret.Annotations = append(ret.Annotations, &an)
 	}
 
+	var refusalParts []string
 	for _, ext := range chunks {
-		if ext.Refusal == nil {
-			continue
+		if ext.Refusal != nil {
+			refusalParts = append(refusalParts, ext.Refusal.Reason)
 		}
-		if ret.Refusal == nil {
-			ret.Refusal = ext.Refusal
-		} else {
-			ret.Refusal.Reason += ext.Refusal.Reason
-		}
+	}
+	if len(refusalParts) > 0 {
+		ret.Refusal = &OutputRefusal{Reason: strings.Join(refusalParts, "")}
 	}
 
 	return ret, nil
@@ -191,10 +191,10 @@ func ConcatReasoningExtensions(chunks []*ReasoningExtension) (*ReasoningExtensio
 	ret := &ReasoningExtension{}
 
 	var (
-		indices        []int
-		indexToContent = map[int]*ReasoningContent{}
-		hasIndexed     bool
-		hasUnindexed   bool
+		indices      []int
+		indexToParts = map[int][]string{}
+		hasIndexed   bool
+		hasUnindexed bool
 	)
 
 	for _, ext := range chunks {
@@ -214,12 +214,10 @@ func ConcatReasoningExtensions(chunks []*ReasoningExtension) (*ReasoningExtensio
 
 			hasIndexed = true
 			idx := *c.Index
-			if existing, ok := indexToContent[idx]; ok {
-				existing.Text += c.Text
-			} else {
-				indexToContent[idx] = &ReasoningContent{Text: c.Text}
+			if _, ok := indexToParts[idx]; !ok {
 				indices = append(indices, idx)
 			}
+			indexToParts[idx] = append(indexToParts[idx], c.Text)
 		}
 	}
 
@@ -231,7 +229,7 @@ func ConcatReasoningExtensions(chunks []*ReasoningExtension) (*ReasoningExtensio
 		sort.Ints(indices)
 		ret.Content = make([]*ReasoningContent, 0, len(indices))
 		for _, idx := range indices {
-			ret.Content = append(ret.Content, indexToContent[idx])
+			ret.Content = append(ret.Content, &ReasoningContent{Text: strings.Join(indexToParts[idx], "")})
 		}
 	}
 
