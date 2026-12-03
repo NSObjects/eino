@@ -79,19 +79,14 @@ func TestParser(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		f, err := os.Open("testdata/test.md")
-		if err != nil {
-			t.Fatal(err)
+		// TextParser preserves the input bytes. Use explicit line endings
+		// rather than relying on the checkout's Git line-ending settings.
+		for _, content := range []string{"# Title\nhello world", "# Title\r\nhello world"} {
+			docs, err := p.Parse(ctx, strings.NewReader(content), WithURI("testdata/test.md"))
+			require.NoError(t, err)
+			require.Len(t, docs, 1)
+			assert.Equal(t, content, docs[0].Content)
 		}
-		defer f.Close()
-
-		docs, err := p.Parse(ctx, f, WithURI("testdata/test.md"))
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		assert.Equal(t, 1, len(docs))
-		assert.Equal(t, "# Title\nhello world", docs[0].Content)
 	})
 
 	t.Run("test types", func(t *testing.T) {
