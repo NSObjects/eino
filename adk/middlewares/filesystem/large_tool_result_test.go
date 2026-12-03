@@ -623,5 +623,7 @@ func (f *failingBackend) Edit(ctx context.Context, _ *EditRequest) error {
 func TestFormatToolMessageLongUnicodeLine(t *testing.T) {
 	input := strings.Repeat("你好", 50000) + "\r\nsecond\n\nlast\n"
 	expected := "1: " + strings.Repeat("你好", 500) + "\n2: second\n3: \n4: last\n"
-	assert.Equal(t, expected, formatToolMessage(input))
+	if got := formatToolMessage(input); got != expected {
+		t.Fatalf("unexpected sample: got %q, want %q", got, expected)
+	}
 }
