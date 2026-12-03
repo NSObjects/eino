@@ -2321,12 +2321,22 @@ func (a *AgenticResponseMeta) String() string {
 	return sb.String()
 }
 
-// truncateString truncates a string to maxLen characters, adding "..." if truncated
+// truncateString truncates a string to maxLen runes, adding "..." if truncated.
 func truncateString(s string, maxLen int) string {
+	if maxLen < 0 {
+		maxLen = 0
+	}
 	if len(s) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "..."
+	count := 0
+	for offset := range s {
+		if count == maxLen {
+			return s[:offset] + "..."
+		}
+		count++
+	}
+	return s
 }
 
 // formatMediaString formats the media source and metadata.
