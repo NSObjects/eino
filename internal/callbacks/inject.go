@@ -92,10 +92,14 @@ func On[T any](ctx context.Context, inOut T, handle Handle[T], timing CallbackTi
 	}
 
 	hs := make([]Handler, 0, len(nMgr.handlers)+len(nMgr.globalHandlers))
-	for _, handler := range append(nMgr.handlers, nMgr.globalHandlers...) {
-		timingChecker, ok_ := handler.(TimingChecker)
-		if !ok_ || timingChecker.Needed(ctx, info, timing) {
-			hs = append(hs, handler)
+	// Both handler slices may be shared by concurrent child contexts.
+	// Iterate without appending into either slice's backing array.
+	for _, handlers := range [][]Handler{nMgr.handlers, nMgr.globalHandlers} {
+		for _, handler := range handlers {
+			timingChecker, ok_ := handler.(TimingChecker)
+			if !ok_ || timingChecker.Needed(ctx, info, timing) {
+				hs = append(hs, handler)
+			}
 		}
 	}
 
