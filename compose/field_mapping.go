@@ -261,117 +261,63 @@ func assignOne(destValue reflect.Value, taken any, to string) reflect.Value {
 		return destValue
 	}
 
-	var (
-		toPaths           = splitFieldPath(to)
-		originalDestValue = destValue
-		parentMap         reflect.Value
-		parentKey         reflect.Value
-	)
+	assignFieldPath(destValue, taken, splitFieldPath(to))
+	return destValue
+}
 
-	for {
-		path := toPaths[0]
-		toPaths = toPaths[1:]
-		if len(toPaths) == 0 {
-			toSet := reflect.ValueOf(taken)
-
-			if destValue.Type() == reflect.TypeOf((*any)(nil)).Elem() {
-				existingMap, ok := destValue.Interface().(map[string]any)
-				if ok {
-					destValue = reflect.ValueOf(existingMap)
-				} else {
-					mapValue := reflect.MakeMap(reflect.TypeOf(map[string]any{}))
-					destValue.Set(mapValue)
-					destValue = mapValue
-				}
-			}
-
-			if destValue.Kind() == reflect.Map {
-				key := reflect.ValueOf(path)
-				keyType := destValue.Type().Key()
-				if keyType != strType {
-					key = key.Convert(keyType)
-				}
-
-				if !toSet.IsValid() {
-					toSet = reflect.Zero(destValue.Type().Elem())
-				}
-				destValue.SetMapIndex(key, toSet)
-
-				if parentMap.IsValid() {
-					parentMap.SetMapIndex(parentKey, destValue)
-				}
-
-				return originalDestValue
-			}
-
-			ptrValue := destValue
-			for destValue.Kind() == reflect.Ptr {
-				destValue = destValue.Elem()
-			}
-
-			if !toSet.IsValid() {
-				// just skip it, because this 'nil' is the zero value of the corresponding struct field
-			} else {
-				field := destValue.FieldByName(path)
-				field.Set(toSet)
-			}
-
-			if parentMap.IsValid() {
-				parentMap.SetMapIndex(parentKey, ptrValue)
-			}
-
-			return originalDestValue
-		}
-
-		if destValue.Type() == reflect.TypeOf((*any)(nil)).Elem() {
-			existingMap, ok := destValue.Interface().(map[string]any)
-			if ok {
-				destValue = reflect.ValueOf(existingMap)
-			} else {
-				mapValue := reflect.MakeMap(reflect.TypeOf(map[string]any{}))
-				destValue.Set(mapValue)
-				destValue = mapValue
-			}
-		}
-
-		if destValue.Kind() == reflect.Map {
-			keyValue := reflect.ValueOf(path)
-			if keyType := destValue.Type().Key(); keyType != strType {
-				keyValue = keyValue.Convert(keyType)
-			}
-			valueValue := destValue.MapIndex(keyValue)
-			if !valueValue.IsValid() {
-				valueValue = newInstanceByType(destValue.Type().Elem())
-				destValue.SetMapIndex(keyValue, valueValue)
-			}
-
-			if parentMap.IsValid() {
-				parentMap.SetMapIndex(parentKey, destValue)
-			}
-
-			parentMap = destValue
-			parentKey = keyValue
-			destValue = valueValue
-
-			continue
-		}
-
-		ptrValue := destValue
-		for destValue.Kind() == reflect.Ptr {
-			destValue = destValue.Elem()
-		}
-
-		field := destValue.FieldByName(path)
-		instantiateIfNeeded(field)
-
-		if parentMap.IsValid() {
-			parentMap.SetMapIndex(parentKey, ptrValue)
-			parentMap = reflect.Value{}
-			parentKey = reflect.Value{}
-		}
-
-		destValue = field
+// assignFieldPath writes map entries back only after their nested fields have
+// been assigned. MapIndex returns a non-addressable copy of a struct value.
+func assignFieldPath(destValue reflect.Value, taken any, paths []string) {
+	for destValue.Kind() == reflect.Ptr {
+		instantiateIfNeeded(destValue)
+		destValue = destValue.Elem()
 	}
+
+	if destValue.Type() == reflect.TypeOf((*any)(nil)).Elem() {
+		existingMap, ok := destValue.Interface().(map[string]any)
+		if !ok || existingMap == nil {
+			existingMap = make(map[string]any)
+			destValue.Set(reflect.ValueOf(existingMap))
+		}
+		destValue = reflect.ValueOf(existingMap)
+	}
+
+	path := paths[0]
+	if destValue.Kind() == reflect.Map {
+		instantiateIfNeeded(destValue)
+		key := reflect.ValueOf(path)
+		if keyType := destValue.Type().Key(); keyType != strType {
+			key = key.Convert(keyType)
+		}
+		if len(paths) == 1 {
+			value := reflect.ValueOf(taken)
+			if !value.IsValid() {
+				value = reflect.Zero(destValue.Type().Elem())
+			}
+			destValue.SetMapIndex(key, value)
+			return
+		}
+
+		value := reflect.New(destValue.Type().Elem()).Elem()
+		if existing := destValue.MapIndex(key); existing.IsValid() {
+			value.Set(existing)
+		} else {
+			value.Set(newInstanceByType(value.Type()))
+		}
+		assignFieldPath(value, taken, paths[1:])
+		destValue.SetMapIndex(key, value)
+		return
+	}
+
+	field := destValue.FieldByName(path)
+	if len(paths) == 1 {
+		if value := reflect.ValueOf(taken); value.IsValid() {
+			field.Set(value)
+		}
+		return
+	}
+	instantiateIfNeeded(field)
+	assignFieldPath(field, taken, paths[1:])
 }
 
 func instantiateIfNeeded(field reflect.Value) {
