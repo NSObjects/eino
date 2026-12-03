@@ -253,7 +253,10 @@ func (at *typedAgentTool[M]) InvokableRun(ctx context.Context, argumentsInJSON s
 					event.RunPath = rp
 				}
 				tmp := copyTypedAgentEvent(event)
-				gen.Send(event)
+				if !gen.trySend(event) {
+					// No consumer owns the forwarded copy when the parent has closed.
+					closeRetainedOutput(event)
+				}
 				event = tmp
 			}
 		}
