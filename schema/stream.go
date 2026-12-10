@@ -965,13 +965,24 @@ func (srw *streamReaderWithConvert[T]) toStream() *stream[T] {
 	return toStream[T, *streamReaderWithConvert[T]](srw)
 }
 
+// copyReadState is either a shared sentinel or a per-element wait signal.
+// Its fields are immutable after publication.
+type copyReadState struct {
+	done chan struct{}
+}
+
+var (
+	copyReadInProgress = &copyReadState{}
+	copyReadReady      = &copyReadState{}
+)
+
 type cpStreamElement[T any] struct {
-	ready   uint32 // atomic; item and next are immutable after publication
-	mu      sync.Mutex
-	reading bool
-	changed chan struct{} // allocated only when another reader must wait
-	next    *cpStreamElement[T]
-	item    streamItem[T]
+	// nil means unclaimed. An in-progress read uses either the shared
+	// sentinel or a private wait signal installed by a contending reader.
+	// The ready sentinel publishes the immutable item and next pointer.
+	state atomic.Pointer[copyReadState]
+	next  *cpStreamElement[T]
+	item  streamItem[T]
 }
 
 // read elects a single source reader. A canceled receive relinquishes that
@@ -982,41 +993,40 @@ func (e *cpStreamElement[T]) read(ctx context.Context, src *StreamReader[T]) (T,
 		if err := receiveContextErr(ctx); err != nil {
 			return zero, err
 		}
-		if atomic.LoadUint32(&e.ready) != 0 {
+		state := e.state.Load()
+		switch state {
+		case copyReadReady:
 			return e.item.chunk, e.item.err
+		case nil:
+			if e.state.CompareAndSwap(nil, copyReadInProgress) {
+				return e.fill(ctx, src)
+			}
+			continue
+		case copyReadInProgress:
+			// Only contended elements need an independently allocated signal.
+			wait := &copyReadState{done: make(chan struct{})}
+			if !e.state.CompareAndSwap(copyReadInProgress, wait) {
+				continue
+			}
+			state = wait
 		}
-		e.mu.Lock()
-		if atomic.LoadUint32(&e.ready) != 0 {
-			e.mu.Unlock()
-			return e.item.chunk, e.item.err
-		}
-		if !e.reading {
-			e.reading = true
-			e.mu.Unlock()
-			return e.fill(ctx, src)
-		}
-		if e.changed == nil {
-			e.changed = make(chan struct{})
-		}
-		changed := e.changed
-		e.mu.Unlock()
 		select {
 		case <-receiveContextDone(ctx):
 			return zero, receiveContextErr(ctx)
-		case <-changed:
+		case <-state.done:
 		}
 	}
 }
 
 func (e *cpStreamElement[T]) fill(ctx context.Context, src *StreamReader[T]) (T, error) {
+	var published *copyReadState
 	defer func() {
-		e.mu.Lock()
-		e.reading = false
-		if e.changed != nil {
-			close(e.changed)
-			e.changed = nil
+		// Publish the item (or release ownership on cancellation) before
+		// waking waiters. Only the current source reader can complete it.
+		previous := e.state.Swap(published)
+		if previous.done != nil {
+			close(previous.done)
 		}
-		e.mu.Unlock()
 	}()
 
 	value, err := src.recvContext(ctx)
@@ -1027,7 +1037,7 @@ func (e *cpStreamElement[T]) fill(ctx context.Context, src *StreamReader[T]) (T,
 	if err != io.EOF {
 		e.next = &cpStreamElement[T]{}
 	}
-	atomic.StoreUint32(&e.ready, 1)
+	published = copyReadReady
 	return value, err
 }
 
