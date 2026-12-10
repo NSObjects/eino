@@ -56,6 +56,8 @@ type agentEventWrapper struct {
 	*AgentEvent
 	mu                  sync.Mutex
 	concatenatedMessage Message
+	streamCtx           context.Context
+	releaseStream       func()
 	// TS is the timestamp (in nanoseconds) when this event was created.
 	// It is primarily used by the laneEvents mechanism to order events
 	// from different agents in a multi-agent flow.
@@ -73,6 +75,8 @@ type typedAgentEventWrapper[M MessageType] struct {
 	event               *TypedAgentEvent[M]
 	mu                  sync.Mutex
 	concatenatedMessage M
+	streamCtx           context.Context
+	releaseStream       func()
 	TS                  int64
 	StreamErr           error
 }
@@ -126,16 +130,20 @@ func (e *typedAgentEventWrapper[M]) consumeStream() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	if !isNilMessage(e.concatenatedMessage) {
+	if !isNilMessage(e.concatenatedMessage) || e.StreamErr != nil {
 		return
 	}
 
 	s := e.event.Output.MessageOutput.MessageStream
 	var msgs []M
 
-	defer s.Close()
+	if e.releaseStream != nil {
+		defer e.releaseStream()
+	} else {
+		defer s.Close()
+	}
 	for {
-		msg, err := s.Recv()
+		msg, err := s.RecvWithContext(e.streamCtx)
 		if err != nil {
 			if err == io.EOF {
 				break
@@ -241,7 +249,12 @@ func GetSessionValue(ctx context.Context, key string) (any, bool) {
 }
 
 func (rs *runSession) addEvent(event *AgentEvent) {
-	wrapper := &agentEventWrapper{AgentEvent: event, TS: time.Now().UnixNano()}
+	rs.addEventWithContext(context.Background(), event)
+}
+
+func (rs *runSession) addEventWithContext(ctx context.Context, event *AgentEvent) {
+	waitCtx, release := trackSessionStream(ctx, event)
+	wrapper := &agentEventWrapper{AgentEvent: event, TS: time.Now().UnixNano(), streamCtx: waitCtx, releaseStream: release}
 	// If LaneEvents is not nil, we are in a parallel lane.
 	// Append to the lane's local event slice (lock-free).
 	if rs.LaneEvents != nil {
@@ -293,14 +306,19 @@ func (rs *runSession) getEvents() []*agentEventWrapper {
 }
 
 func addTypedEvent[M MessageType](session *runSession, event *TypedAgentEvent[M]) {
+	addTypedEventWithContext(context.Background(), session, event)
+}
+
+func addTypedEventWithContext[M MessageType](ctx context.Context, session *runSession, event *TypedAgentEvent[M]) {
 	var zero M
 	if _, ok := any(zero).(*schema.Message); ok {
-		session.addEvent(any(event).(*AgentEvent))
+		session.addEventWithContext(ctx, any(event).(*AgentEvent))
 		return
 	}
+	waitCtx, release := trackSessionStream(ctx, event)
 	session.mtx.Lock()
 	defer session.mtx.Unlock()
-	wrapper := &typedAgentEventWrapper[M]{event: event, TS: time.Now().UnixNano()}
+	wrapper := &typedAgentEventWrapper[M]{event: event, TS: time.Now().UnixNano(), streamCtx: waitCtx, releaseStream: release}
 	store, _ := session.TypedEvents.(*[]*typedAgentEventWrapper[M])
 	if store == nil {
 		s := make([]*typedAgentEventWrapper[M], 0)
