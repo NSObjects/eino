@@ -565,3 +565,43 @@ func TestFilesystemBackendDefaultSkipsMalformedSkill(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, skills)
 }
+
+func TestStripLineNumbersPreservesTabs(t *testing.T) {
+	raw := "---\nname: tab-skill\ndescription: \"a\tb\"\n---\ncode:\n\tgo test ./...\t# comment\n1\tAlice\n2\tBob"
+	numbered := "     1\t---\n     2\tname: tab-skill\n     3\t---\n     4\tcode:\n     5\t\tgo test ./...\t# comment\n"
+	want := "---\nname: tab-skill\n---\ncode:\n\tgo test ./...\t# comment\n"
+	assert.Equal(t, raw, stripLineNumbers(raw))
+	assert.Equal(t, want, stripLineNumbers(numbered))
+	assert.Equal(t, "a\r\n\tb\r\n", stripLineNumbers("1\ta\r\n2\t\tb\r\n"))
+
+	for _, input := range []string{"", "1\tAlice\n3\tBob", "0\tAlice\n1\tBob", "01\tAlice\n02\tBob", "+1\tAlice", "1\tAlice\nplain\tBob"} {
+		assert.Equal(t, input, stripLineNumbers(input))
+	}
+}
+
+func TestLoadSkillFromFilePreservesTabs(t *testing.T) {
+	ctx := context.Background()
+	body := "Makefile:\n" + "\x60\x60\x60makefile\ntest:\n\tgo test ./...\t# comment\n\x60\x60\x60\n\n1\tAlice\n2\tBob"
+	raw := "---\nname: tab-skill\ndescription: \"a\tb\"\n---\n" + body
+	for _, tc := range []struct {
+		name string
+		data string
+	}{
+		{"raw", raw},
+		{"legacy numbered", "     1\t---\n     2\tname: tab-skill\n     3\tdescription: \"a\tb\"\n     4\t---\n     5\tMakefile:\n     6\t\x60\x60\x60makefile\n     7\ttest:\n     8\t\tgo test ./...\t# comment\n     9\t\x60\x60\x60\n    10\t\n    11\t1\tAlice\n    12\t2\tBob\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := filesystem.NewInMemoryBackend()
+			require.NoError(t, fs.Write(ctx, &filesystem.WriteRequest{
+				FilePath: "/skills/tab-skill/SKILL.md",
+				Content:  tc.data,
+			}))
+			backend := &filesystemBackend{backend: fs, baseDir: "/skills"}
+			sk, err := backend.loadSkillFromFile(ctx, "/skills/tab-skill/SKILL.md")
+			require.NoError(t, err)
+			assert.Equal(t, "tab-skill", sk.Name)
+			assert.Equal(t, "a\tb", sk.Description)
+			assert.Equal(t, body, sk.Content)
+		})
+	}
+}

@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -196,17 +197,35 @@ func (b *filesystemBackend) loadSkillFromFile(ctx context.Context, path string) 
 	}, nil
 }
 
+// stripLineNumbers accepts legacy numbered reads only when the entire input
+// has consecutive decimal line prefixes. Raw SKILL.md content may contain tabs.
 func stripLineNumbers(data string) string {
 	lines := strings.Split(data, "\n")
-	result := make([]string, 0, len(lines))
-	for _, line := range lines {
-		idx := strings.Index(line, "\t")
-		if idx != -1 {
-			line = line[idx+1:]
-		}
-		result = append(result, line)
+	count := len(lines)
+	if count > 1 && lines[count-1] == "" {
+		count--
 	}
-	return strings.Join(result, "\n")
+
+	var first int
+	for i := 0; i < count; i++ {
+		prefix, rest, ok := strings.Cut(lines[i], "\t")
+		if !ok {
+			return data
+		}
+		prefix = strings.TrimLeft(prefix, " ")
+		n, err := strconv.Atoi(prefix)
+		if err != nil || n <= 0 || strconv.Itoa(n) != prefix {
+			return data
+		}
+		if i == 0 {
+			first = n
+		}
+		if n < first || n-first != i {
+			return data
+		}
+		lines[i] = rest
+	}
+	return strings.Join(lines, "\n")
 }
 
 func parseFrontmatter(data string) (frontmatter string, content string, err error) {
