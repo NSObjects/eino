@@ -19,8 +19,10 @@ package deep
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/schema"
@@ -42,6 +44,7 @@ func TestTaskTool(t *testing.T) {
 		nil,
 		nil,
 		nil,
+		0,
 	)
 	assert.NoError(t, err)
 
@@ -75,4 +78,40 @@ func (m *myAgent) Run(_ context.Context, _ *adk.AgentInput, _ ...adk.AgentRunOpt
 	gen.Send(adk.EventFromMessage(schema.UserMessage(m.desc), nil, schema.User, ""))
 	gen.Close()
 	return iter
+}
+
+type taskToolDeadlineAgent struct {
+	done chan error
+}
+
+func (a *taskToolDeadlineAgent) Name(context.Context) string        { return "blocked" }
+func (a *taskToolDeadlineAgent) Description(context.Context) string { return "blocked subagent" }
+func (a *taskToolDeadlineAgent) Run(ctx context.Context, _ *adk.AgentInput, _ ...adk.AgentRunOption) *adk.AsyncIterator[*adk.AgentEvent] {
+	iter, gen := adk.NewAsyncIteratorPair[*adk.AgentEvent]()
+	go func() {
+		defer gen.Close()
+		<-ctx.Done()
+		a.done <- ctx.Err()
+	}()
+	return iter
+}
+
+func TestTaskToolTimeout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	a := &taskToolDeadlineAgent{done: make(chan error, 1)}
+	tt, err := typedNewTaskTool(
+		ctx, nil, []adk.Agent{a}, true, nil, "", adk.ToolsConfig{}, 10,
+		nil, nil, nil, 100*time.Millisecond,
+	)
+	require.NoError(t, err)
+	_, err = tt.InvokableRun(ctx, `{"subagent_type":"blocked","description":"q"}`)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NoError(t, ctx.Err())
+	select {
+	case err := <-a.done:
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	case <-time.After(3 * time.Second):
+		t.Fatal("task deadline did not reach subagent")
+	}
 }

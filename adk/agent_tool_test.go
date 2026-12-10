@@ -1575,3 +1575,97 @@ func TestAgentTool_FinalMessageContextCancellation(t *testing.T) {
 		t.Fatal("agent tool did not stop")
 	}
 }
+
+type agentToolDeadlineProbe struct {
+	deadline chan time.Time
+	done     chan error
+}
+
+func (a *agentToolDeadlineProbe) Name(context.Context) string        { return "deadline-probe" }
+func (a *agentToolDeadlineProbe) Description(context.Context) string { return "deadline probe" }
+
+func (a *agentToolDeadlineProbe) Run(ctx context.Context, _ *AgentInput, _ ...AgentRunOption) *AsyncIterator[*AgentEvent] {
+	iter, gen := NewAsyncIteratorPair[*AgentEvent]()
+	deadline, _ := ctx.Deadline()
+	a.deadline <- deadline
+	go func() {
+		defer gen.Close()
+		<-ctx.Done()
+		a.done <- ctx.Err()
+	}()
+	return iter
+}
+
+func TestAgentToolTimeoutDeadline(t *testing.T) {
+	for _, typed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("typed=%t", typed), func(t *testing.T) {
+			a := &agentToolDeadlineProbe{deadline: make(chan time.Time, 1), done: make(chan error, 1)}
+			parent, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			var invokable tool.InvokableTool
+			if typed {
+				invokable = NewTypedAgentTool[Message](parent, a, WithAgentToolTimeout(100*time.Millisecond)).(tool.InvokableTool)
+			} else {
+				invokable = NewAgentTool(parent, a, WithAgentToolTimeout(100*time.Millisecond)).(tool.InvokableTool)
+			}
+
+			_, err := invokable.InvokableRun(parent, `{"request":"q"}`)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.NoError(t, parent.Err())
+			select {
+			case deadline := <-a.deadline:
+				parentDeadline, _ := parent.Deadline()
+				require.True(t, deadline.Before(parentDeadline))
+			default:
+				t.Fatal("agent did not observe a child deadline")
+			}
+			select {
+			case err := <-a.done:
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			case <-time.After(3 * time.Second):
+				t.Fatal("agent did not observe context cancellation")
+			}
+		})
+	}
+}
+
+func TestAgentToolTimeoutRespectsEarlierParent(t *testing.T) {
+	for _, timeout := range []time.Duration{0, -time.Second, time.Hour} {
+		t.Run(timeout.String(), func(t *testing.T) {
+			a := &agentToolDeadlineProbe{deadline: make(chan time.Time, 1), done: make(chan error, 1)}
+			parent, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+
+			invokable := NewAgentTool(parent, a, WithAgentToolTimeout(timeout)).(tool.InvokableTool)
+			_, err := invokable.InvokableRun(parent, `{"request":"q"}`)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			select {
+			case deadline := <-a.deadline:
+				parentDeadline, _ := parent.Deadline()
+				require.True(t, deadline.Equal(parentDeadline))
+			default:
+				t.Fatal("agent did not observe the parent deadline")
+			}
+			select {
+			case err := <-a.done:
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			case <-time.After(3 * time.Second):
+				t.Fatal("agent did not stop after parent deadline")
+			}
+		})
+	}
+}
+
+func TestAgentToolTimeoutSuccessfulCallsReuseTool(t *testing.T) {
+	ctx := context.Background()
+	a := newMockAgentForTool("fast", "fast", []*AgentEvent{
+		EventFromMessage(schema.AssistantMessage("done", nil), nil, schema.Assistant, ""),
+	})
+	invokable := NewAgentTool(ctx, a, WithAgentToolTimeout(3*time.Second)).(tool.InvokableTool)
+	// Each call has its own context and cancellation lifetime.
+	for i := 0; i < 2; i++ {
+		output, err := invokable.InvokableRun(ctx, `{"request":"q"}`)
+		require.NoError(t, err)
+		require.Equal(t, "done", output)
+	}
+}
