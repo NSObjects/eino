@@ -1545,7 +1545,7 @@ func (a *TypedChatModelAgent[M]) Run(ctx context.Context, input *TypedAgentInput
 	}()
 
 	if cancelCtxOwned {
-		return wrapIterWithCancelCtx(iterator, cancelCtx)
+		return wrapIterWithCancelCtx(ctx, iterator, cancelCtx)
 	}
 	return iterator
 }
@@ -1693,7 +1693,7 @@ func (a *TypedChatModelAgent[M]) Resume(ctx context.Context, info *ResumeInfo, o
 	}()
 
 	if cancelCtxOwned {
-		return wrapIterWithCancelCtx(iterator, cancelCtx)
+		return wrapIterWithCancelCtx(ctx, iterator, cancelCtx)
 	}
 	return iterator
 }
