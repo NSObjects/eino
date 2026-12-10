@@ -37,6 +37,15 @@ func (ai *AsyncIterator[T]) Next() (T, bool) {
 	return ai.ch.Receive()
 }
 
+// NextWithContext is like Next, but also returns the zero value and false
+// when ctx is canceled. Inspect ctx.Err() to detect cancellation; if closure
+// and cancellation race, either may be observed. Cancellation does not close
+// the iterator or consume a buffered value when observed before receiving.
+// A nil context is treated like a context without cancellation.
+func (ai *AsyncIterator[T]) NextWithContext(ctx context.Context) (T, bool) {
+	return ai.ch.ReceiveWithContext(ctx)
+}
+
 type AsyncGenerator[T any] struct {
 	ch *internal.UnboundedChan[T]
 }

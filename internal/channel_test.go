@@ -17,6 +17,7 @@
 package internal
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"testing"
@@ -245,5 +246,169 @@ func TestUnboundedChan_BlockingReceive(t *testing.T) {
 		// This is expected
 	case <-time.After(50 * time.Millisecond):
 		t.Error("Receive should have unblocked")
+	}
+}
+
+// receiveObservedContext reports when a receiver checks cancellation under the
+// queue lock. Tests can coordinate state transitions without sleeps.
+type receiveObservedContext struct {
+	context.Context
+	entered chan struct{}
+	once    sync.Once
+}
+
+func (c *receiveObservedContext) Err() error {
+	c.once.Do(func() { close(c.entered) })
+	return c.Context.Err()
+}
+
+func awaitReceiveSignal(t *testing.T, signal <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-time.After(3 * time.Second):
+		t.Fatal("receiver did not reach the expected state")
+	}
+}
+
+func TestUnboundedChan_ReceiveWithContextCloseBroadcast(t *testing.T) {
+	ch := NewUnboundedChan[int]()
+	defer ch.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const receivers = 8
+	type result struct {
+		value int
+		ok    bool
+	}
+	results := make(chan result, receivers)
+	for i := 0; i < receivers; i++ {
+		observed := &receiveObservedContext{Context: ctx, entered: make(chan struct{})}
+		go func() {
+			v, ok := ch.ReceiveWithContext(observed)
+			results <- result{v, ok}
+		}()
+		awaitReceiveSignal(t, observed.entered)
+	}
+	// Every waiter has checked the open, empty queue while holding its mutex.
+	ch.Close()
+	for i := 0; i < receivers; i++ {
+		select {
+		case got := <-results:
+			if got.ok || got.value != 0 {
+				t.Fatalf("closed receive = %+v", got)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("Close failed to wake every receiver")
+		}
+	}
+}
+
+func TestUnboundedChan_ReceiveWithContextCancellation(t *testing.T) {
+	ch := NewUnboundedChan[*int]()
+	defer ch.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	observed := &receiveObservedContext{Context: ctx, entered: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		v, ok := ch.ReceiveWithContext(observed)
+		if ok || v != nil {
+			t.Errorf("canceled receive = (%v, %t)", v, ok)
+		}
+	}()
+	awaitReceiveSignal(t, observed.entered)
+	cancel()
+	awaitReceiveSignal(t, done)
+
+	value := 7
+	ch.Send(&value)
+	backing := ch.buffer
+	if v, ok := ch.ReceiveWithContext(ctx); ok || v != nil {
+		t.Fatalf("pre-canceled receive consumed value: (%v, %t)", v, ok)
+	}
+	ch.Close()
+	active, stop := context.WithCancel(context.Background())
+	defer stop()
+	if v, ok := ch.ReceiveWithContext(active); !ok || v != &value {
+		t.Fatalf("buffered receive = (%v, %t)", v, ok)
+	}
+	if backing[0] != nil {
+		t.Fatal("consumed slot retained pointer")
+	}
+	if v, ok := ch.ReceiveWithContext(active); ok || v != nil {
+		t.Fatalf("closed empty receive = (%v, %t)", v, ok)
+	}
+}
+
+func TestUnboundedChan_ReceiveWithContextMixedConsumers(t *testing.T) {
+	ch := NewUnboundedChan[int]()
+	defer ch.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	const count = 128
+	const consumers = 8
+	results := make(chan int, count)
+	done := make(chan struct{}, consumers)
+	for i := 0; i < consumers; i++ {
+		withContext := i%2 == 0
+		go func() {
+			defer func() { done <- struct{}{} }()
+			for {
+				var v int
+				var ok bool
+				if withContext {
+					v, ok = ch.ReceiveWithContext(ctx)
+				} else {
+					v, ok = ch.Receive()
+				}
+				if !ok {
+					return
+				}
+				results <- v
+			}
+		}()
+	}
+	for i := 0; i < count; i++ {
+		if i%2 == 0 {
+			ch.Send(i)
+		} else if !ch.TrySend(i) {
+			t.Fatal("TrySend failed on open queue")
+		}
+	}
+	ch.Close()
+	for i := 0; i < consumers; i++ {
+		awaitReceiveSignal(t, done)
+	}
+	close(results)
+	seen := make(map[int]bool, count)
+	for v := range results {
+		if seen[v] {
+			t.Fatalf("duplicate value %d", v)
+		}
+		seen[v] = true
+	}
+	if len(seen) != count {
+		t.Fatalf("received %d values, want %d", len(seen), count)
+	}
+}
+
+func TestUnboundedChan_ReceiveWithContextDeadline(t *testing.T) {
+	ch := NewUnboundedChan[int]()
+	defer ch.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if v, ok := ch.ReceiveWithContext(ctx); ok || v != 0 {
+			t.Errorf("deadline receive = (%d, %t)", v, ok)
+		}
+	}()
+	awaitReceiveSignal(t, done)
+	if ctx.Err() != context.DeadlineExceeded {
+		t.Fatalf("expected deadline exceeded, got %v", ctx.Err())
 	}
 }

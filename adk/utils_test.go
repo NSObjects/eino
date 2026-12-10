@@ -472,3 +472,31 @@ func TestConsumeStream_EdgeCases(t *testing.T) {
 		assert.Contains(t, wrapper.StreamErr.Error(), "no messages")
 	})
 }
+
+func TestAsyncIteratorNextWithContext(t *testing.T) {
+	iter, gen := NewAsyncIteratorPair[int]()
+	defer gen.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	gen.Send(1)
+	got, ok := iter.NextWithContext(ctx)
+	assert.Zero(t, got)
+	assert.False(t, ok)
+
+	active, stop := context.WithCancel(context.Background())
+	defer stop()
+	got, ok = iter.NextWithContext(active)
+	assert.Equal(t, 1, got)
+	assert.True(t, ok)
+
+	gen.Send(2)
+	gen.Close()
+	got, ok = iter.NextWithContext(active)
+	assert.Equal(t, 2, got)
+	assert.True(t, ok)
+	got, ok = iter.NextWithContext(active)
+	assert.Zero(t, got)
+	assert.False(t, ok)
+	assert.NoError(t, active.Err())
+}
