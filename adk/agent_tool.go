@@ -355,7 +355,7 @@ func (at *typedAgentTool[M]) InvokableRun(ctx context.Context, argumentsInJSON s
 	var ret string
 	if lastOutputEvent != nil && lastOutputEvent.Output != nil {
 		if output := lastOutputEvent.Output.MessageOutput; output != nil {
-			msg, err := output.getMessageWithContext(ctx)
+			msg, err := output.GetMessageWithContext(ctx)
 			if err != nil {
 				return "", err
 			}

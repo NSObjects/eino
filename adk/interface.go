@@ -104,12 +104,18 @@ func (mv *TypedMessageVariant[M]) GetMessage() (M, error) {
 	return mv.Message, nil
 }
 
-// getMessageWithContext owns and closes the stream, including cancellation.
-func (mv *TypedMessageVariant[M]) getMessageWithContext(ctx context.Context) (M, error) {
+// GetMessageWithContext is like GetMessage, but waiting for stream chunks can
+// be interrupted by ctx. It consumes and closes the stream even on error or
+// cancellation; callers must not receive from or close that reader again.
+// A non-streaming message is returned unchanged. A nil context or a context
+// without cancellation uses GetMessage. If EOF races with cancellation,
+// either successful aggregation or a context error may be returned.
+// User-provided stream converters must cooperate with cancellation.
+func (mv *TypedMessageVariant[M]) GetMessageWithContext(ctx context.Context) (M, error) {
 	if !mv.IsStreaming {
 		return mv.Message, nil
 	}
-	if ctx.Done() == nil {
+	if ctx == nil || ctx.Done() == nil {
 		return mv.GetMessage()
 	}
 
