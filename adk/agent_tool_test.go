@@ -1539,3 +1539,39 @@ func TestNextOwnedAgentEventUsesInvocationContext(t *testing.T) {
 	require.True(t, ok)
 	require.NotNil(t, event)
 }
+
+func TestAgentTool_FinalMessageContextCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r, w := schema.Pipe[Message](1)
+	defer w.Close()
+	require.False(t, w.Send(schema.AssistantMessage("partial", nil), nil))
+	entered := make(chan struct{})
+	converted := schema.StreamReaderWithConvert(r, func(m Message) (Message, error) {
+		close(entered)
+		return m, nil
+	})
+	agent := newMockAgentForTool("stream", "stream", []*AgentEvent{{
+		Output: &AgentOutput{MessageOutput: &MessageVariant{
+			IsStreaming: true, MessageStream: converted,
+		}},
+	}})
+	done := make(chan error, 1)
+	go func() {
+		_, err := NewAgentTool(ctx, agent).(tool.InvokableTool).InvokableRun(ctx, `{"request":"q"}`)
+		done <- err
+	}()
+	// Wait for aggregation to consume its first chunk, then withhold EOF.
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("agent tool did not start aggregating")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(3 * time.Second):
+		t.Fatal("agent tool did not stop")
+	}
+}

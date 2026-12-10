@@ -17,6 +17,7 @@
 package schema
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -210,6 +211,68 @@ func (sr *StreamReader[T]) Recv() (T, error) {
 	}
 }
 
+// RecvWithContext receives a value or returns ctx.Err() if waiting is
+// canceled. Cancellation does not close the reader. Copied readers do not
+// publish a canceled receive as a shared stream item. As with Recv, a reader
+// must only have one active receive. User-provided conversion functions must
+// return cooperatively; cancellation cannot interrupt arbitrary callback code.
+// A receive racing with cancellation may still return an available item.
+func (sr *StreamReader[T]) RecvWithContext(ctx context.Context) (T, error) {
+	value, err := sr.recvContext(ctx)
+	if canceled, ok := err.(*receiveCanceled); ok {
+		return value, canceled.err
+	}
+	return value, err
+}
+
+// receiveCanceled distinguishes local cancellation from errors supplied by
+// the stream producer (which may themselves be context errors).
+type receiveCanceled struct {
+	err error
+}
+
+func (e *receiveCanceled) Error() string { return e.err.Error() }
+
+func receiveContextDone(ctx context.Context) <-chan struct{} {
+	if ctx == nil {
+		return nil
+	}
+	return ctx.Done()
+}
+
+func receiveContextErr(ctx context.Context) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return &receiveCanceled{err: err}
+		}
+	}
+	return nil
+}
+
+func (sr *StreamReader[T]) recvContext(ctx context.Context) (T, error) {
+	if receiveContextDone(ctx) == nil {
+		return sr.Recv()
+	}
+	if err := receiveContextErr(ctx); err != nil {
+		var zero T
+		return zero, err
+	}
+	switch sr.typ {
+	case readerTypeStream:
+		return sr.st.recvContext(ctx)
+	case readerTypeArray:
+		return sr.ar.recv()
+	case readerTypeMultiStream:
+		return sr.msr.recvContext(ctx)
+	case readerTypeWithConvert:
+		return sr.srw.recvContext(ctx)
+	case readerTypeChild:
+		return sr.csr.parent.peekContext(ctx, sr.csr.index)
+	default:
+		panic("impossible")
+	}
+}
+
 // Close safely closes the StreamReader.
 // It should be called only once, as multiple calls may not work as expected.
 // Notice: always remember to call Close() after using Recv().
@@ -303,6 +366,10 @@ func (sr *StreamReader[T]) recvAny() (any, error) {
 	return sr.Recv()
 }
 
+func (sr *StreamReader[T]) recvAnyContext(ctx context.Context) (any, error) {
+	return sr.recvContext(ctx)
+}
+
 func (sr *StreamReader[T]) copyAny(n int) []iStreamReader {
 	ret := make([]iStreamReader, n)
 
@@ -354,6 +421,7 @@ const (
 
 type iStreamReader interface {
 	recvAny() (any, error)
+	recvAnyContext(context.Context) (any, error)
 	copyAny(int) []iStreamReader
 	Close()
 	SetAutomaticClose()
@@ -400,6 +468,25 @@ func (s *stream[T]) recv() (chunk T, err error) {
 	}
 
 	select {
+	case <-s.closed:
+		return chunk, ErrRecvAfterClosed
+	case item, ok := <-s.items:
+		if !ok {
+			return chunk, io.EOF
+		}
+		return item.chunk, item.err
+	}
+}
+
+func (s *stream[T]) recvContext(ctx context.Context) (chunk T, err error) {
+	select {
+	case <-s.closed:
+		return chunk, ErrRecvAfterClosed
+	default:
+	}
+	select {
+	case <-ctx.Done():
+		return chunk, receiveContextErr(ctx)
 	case <-s.closed:
 		return chunk, ErrRecvAfterClosed
 	case item, ok := <-s.items:
@@ -555,9 +642,17 @@ func newMultiStreamReader[T any](sts []*stream[T]) *multiStreamReader[T] {
 }
 
 func (msr *multiStreamReader[T]) recv() (T, error) {
+	return msr.recvContext(nil)
+}
+
+func (msr *multiStreamReader[T]) recvContext(ctx context.Context) (T, error) {
 	defer runtime.KeepAlive(msr)
+	done := receiveContextDone(ctx)
 	var zero T
 	for {
+		if err := receiveContextErr(ctx); err != nil {
+			return zero, err
+		}
 		// Do not consume buffered items on a receive started after Close.
 		select {
 		case <-msr.closed:
@@ -571,7 +666,14 @@ func (msr *multiStreamReader[T]) recv() (T, error) {
 		var ok bool
 		if len(msr.nonClosed) > maxSelectNum {
 			var recv reflect.Value
-			chosen, recv, ok = reflect.Select(msr.itemsCases)
+			cases := msr.itemsCases
+			if done != nil {
+				cases = append(cases, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(done)})
+			}
+			chosen, recv, ok = reflect.Select(cases)
+			if chosen == len(msr.itemsCases) {
+				return zero, receiveContextErr(ctx)
+			}
 			if chosen == len(msr.sts) {
 				return zero, ErrRecvAfterClosed
 			}
@@ -582,7 +684,10 @@ func (msr *multiStreamReader[T]) recv() (T, error) {
 			msr.itemsCases[chosen].Chan = reflect.Value{}
 		} else {
 			var item *streamItem[T]
-			chosen, item, ok = receiveN(msr.nonClosed, msr.sts, msr.closed)
+			chosen, item, ok = receiveN(msr.nonClosed, msr.sts, msr.closed, done)
+			if chosen == -2 {
+				return zero, receiveContextErr(ctx)
+			}
 			if chosen < 0 {
 				return zero, ErrRecvAfterClosed
 			}
@@ -753,15 +858,28 @@ func StreamReaderWithConvert[T, D any](sr *StreamReader[T], convert func(T) (D, 
 }
 
 func (srw *streamReaderWithConvert[T]) recv() (T, error) {
+	return srw.recvContext(nil)
+}
+
+func (srw *streamReaderWithConvert[T]) recvContext(ctx context.Context) (T, error) {
 	if srw.eofDone {
 		var zero T
 		return zero, io.EOF
 	}
 	for {
-		out, err := srw.sr.recvAny()
+		var out any
+		var err error
+		if ctx == nil {
+			out, err = srw.sr.recvAny()
+		} else {
+			out, err = srw.sr.recvAnyContext(ctx)
+		}
 
 		if err != nil {
 			var t T
+			if _, canceled := err.(*receiveCanceled); canceled {
+				return t, err
+			}
 			if err == io.EOF {
 				if srw.onEOF != nil && !srw.eofDone {
 					srw.eofDone = true
@@ -847,10 +965,80 @@ func (srw *streamReaderWithConvert[T]) toStream() *stream[T] {
 	return toStream[T, *streamReaderWithConvert[T]](srw)
 }
 
+// copyReadState is either a shared sentinel or a per-element wait signal.
+// Its fields are immutable after publication.
+type copyReadState struct {
+	done chan struct{}
+}
+
+var (
+	copyReadInProgress = &copyReadState{}
+	copyReadReady      = &copyReadState{}
+)
+
 type cpStreamElement[T any] struct {
-	once sync.Once
-	next *cpStreamElement[T]
-	item streamItem[T]
+	// nil means unclaimed. An in-progress read uses either the shared
+	// sentinel or a private wait signal installed by a contending reader.
+	// The ready sentinel publishes the immutable item and next pointer.
+	state atomic.Pointer[copyReadState]
+	next  *cpStreamElement[T]
+	item  streamItem[T]
+}
+
+// read elects a single source reader. A canceled receive relinquishes that
+// role without publishing a shared error or advancing any child's cursor.
+func (e *cpStreamElement[T]) read(ctx context.Context, src *StreamReader[T]) (T, error) {
+	var zero T
+	for {
+		if err := receiveContextErr(ctx); err != nil {
+			return zero, err
+		}
+		state := e.state.Load()
+		switch state {
+		case copyReadReady:
+			return e.item.chunk, e.item.err
+		case nil:
+			if e.state.CompareAndSwap(nil, copyReadInProgress) {
+				return e.fill(ctx, src)
+			}
+			continue
+		case copyReadInProgress:
+			// Only contended elements need an independently allocated signal.
+			wait := &copyReadState{done: make(chan struct{})}
+			if !e.state.CompareAndSwap(copyReadInProgress, wait) {
+				continue
+			}
+			state = wait
+		}
+		select {
+		case <-receiveContextDone(ctx):
+			return zero, receiveContextErr(ctx)
+		case <-state.done:
+		}
+	}
+}
+
+func (e *cpStreamElement[T]) fill(ctx context.Context, src *StreamReader[T]) (T, error) {
+	var published *copyReadState
+	defer func() {
+		// Publish the item (or release ownership on cancellation) before
+		// waking waiters. Only the current source reader can complete it.
+		previous := e.state.Swap(published)
+		if previous.done != nil {
+			close(previous.done)
+		}
+	}()
+
+	value, err := src.recvContext(ctx)
+	if _, canceled := err.(*receiveCanceled); canceled {
+		return value, err
+	}
+	e.item = streamItem[T]{chunk: value, err: err}
+	if err != io.EOF {
+		e.next = &cpStreamElement[T]{}
+	}
+	published = copyReadReady
+	return value, err
 }
 
 // copyStreamReaders creates multiple independent StreamReaders from a single StreamReader.
@@ -903,29 +1091,22 @@ type parentStreamReader[T any] struct {
 // peek is not safe for concurrent use with the same idx but is safe for different idx.
 // Ensure that each child StreamReader uses a for-loop in a single goroutine.
 // Closing the child concurrently is safe.
-func (p *parentStreamReader[T]) peek(idx int) (t T, err error) {
+func (p *parentStreamReader[T]) peek(idx int) (T, error) {
+	return p.peekContext(nil, idx)
+}
+
+func (p *parentStreamReader[T]) peekContext(ctx context.Context, idx int) (t T, err error) {
 	elem := p.subStreamList[idx].Load().(*cpStreamElement[T])
 	if elem == nil {
 		// Unexpected call to receive after the child has been closed.
 		return t, ErrRecvAfterClosed
 	}
 
-	// The sync.Once here is used to:
-	// 1. Write the content of this cpStreamElement.
-	// 2. Initialize the 'next' field of this cpStreamElement with an empty cpStreamElement,
-	//    similar to the initialization in copyStreamReaders.
-	elem.once.Do(func() {
-		t, err = p.sr.Recv()
-		elem.item = streamItem[T]{chunk: t, err: err}
-		if err != io.EOF {
-			elem.next = &cpStreamElement[T]{}
-		}
-	})
-
-	// The element has been set and will not be modified again.
-	// Therefore, children can read this element's content and 'next' pointer concurrently.
-	t = elem.item.chunk
-	err = elem.item.err
+	t, err = elem.read(ctx, p.sr)
+	if _, canceled := err.(*receiveCanceled); canceled {
+		return t, err
+	}
+	// The element is immutable once published.
 	if err != io.EOF {
 		p.subStreamList[idx].CompareAndSwap(elem, elem.next)
 	}

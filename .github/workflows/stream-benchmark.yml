@@ -1,0 +1,47 @@
+name: Stream lifecycle benchmark
+
+on:
+  pull_request:
+    paths:
+      - 'schema/stream.go'
+      - 'schema/select.go'
+      - 'schema/stream_lifecycle_benchmark_test.go'
+      - '.github/workflows/stream-benchmark.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.6'
+      - name: Compare ordinary Recv on base and head
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          baseline=$(mktemp -d)
+          trap 'rm -rf "$baseline"' EXIT
+          git archive "$BASE_SHA" | tar -xf - -C "$baseline"
+          cp schema/stream_lifecycle_benchmark_test.go "$baseline/schema/"
+          export GOMAXPROCS=2
+          echo '--- BASE ---'
+          (cd "$baseline" && go test -run '^$' -bench '^BenchmarkStreamLifecycle$' -benchmem -benchtime=300ms -count=3 ./schema) | tee "$baseline/base.txt"
+          echo '--- HEAD ---'
+          go test -run '^$' -bench '^BenchmarkStreamLifecycle$' -benchmem -benchtime=300ms -count=3 ./schema | tee "$baseline/head.txt"
+          {
+            echo '### Base'
+            echo '```'
+            cat "$baseline/base.txt"
+            echo '```'
+            echo '### Head'
+            echo '```'
+            cat "$baseline/head.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
