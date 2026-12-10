@@ -46,8 +46,9 @@ import (
 // DO NOT use ErrNoValue in any other context.
 var ErrNoValue = errors.New("no value")
 
-// ErrRecvAfterClosed indicates that StreamReader.Recv was unexpectedly called after StreamReader.Close.
-// This error should not occur during normal use of StreamReader.Recv. If it does, please check your application code.
+// ErrRecvAfterClosed indicates that a receive was attempted on a closed reader
+// or interrupted by closing the underlying pipe reader. It is distinct from
+// io.EOF, which signals normal completion by the producer.
 var ErrRecvAfterClosed = errors.New("recv after stream closed")
 
 // SourceEOF represents an EOF error from a specific source stream.
@@ -390,13 +391,23 @@ func (s *stream[T]) asReader() *StreamReader[T] {
 }
 
 func (s *stream[T]) recv() (chunk T, err error) {
-	item, ok := <-s.items
-
-	if !ok {
-		item.err = io.EOF
+	// Receiver closure is an abort, not normal producer EOF. Check first so
+	// a receive started after Close cannot consume buffered items.
+	select {
+	case <-s.closed:
+		return chunk, ErrRecvAfterClosed
+	default:
 	}
 
-	return item.chunk, item.err
+	select {
+	case <-s.closed:
+		return chunk, ErrRecvAfterClosed
+	case item, ok := <-s.items:
+		if !ok {
+			return chunk, io.EOF
+		}
+		return item.chunk, item.err
+	}
 }
 
 func (s *stream[T]) send(chunk T, err error) (closed bool) {

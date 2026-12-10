@@ -1052,3 +1052,77 @@ func TestMergedStreamKeepsAutomaticCloseSourceAlive(t *testing.T) {
 		})
 	}
 }
+
+func TestPipeReaderCloseUnblocksRecv(t *testing.T) {
+	r, w := Pipe[int](0)
+	defer w.Close()
+
+	started := make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		close(started)
+		_, err := r.Recv()
+		result <- err
+	}()
+
+	<-started
+	// Deliberately keep the producer open. Closing the reader alone must
+	// release a pending Recv, including when Close races with entering Recv.
+	r.Close()
+	select {
+	case err := <-result:
+		assert.ErrorIs(t, err, ErrRecvAfterClosed)
+	case <-time.After(3 * time.Second):
+		t.Fatal("reader close did not unblock Recv")
+	}
+}
+
+func TestPipeRecvAfterReaderCloseDoesNotConsumeBufferedData(t *testing.T) {
+	r, w := Pipe[int](1)
+	defer w.Close()
+	assert.False(t, w.Send(42, nil))
+	r.Close()
+
+	value, err := r.Recv()
+	assert.Zero(t, value)
+	assert.ErrorIs(t, err, ErrRecvAfterClosed)
+	assert.Len(t, r.st.items, 1)
+}
+
+func TestPipeProducerClosePreservesBufferedDataAndEOF(t *testing.T) {
+	r, w := Pipe[int](1)
+	defer r.Close()
+	assert.False(t, w.Send(42, nil))
+	w.Close()
+
+	value, err := r.Recv()
+	assert.Equal(t, 42, value)
+	assert.NoError(t, err)
+	_, err = r.Recv()
+	assert.ErrorIs(t, err, io.EOF)
+}
+
+func TestPipeCloseAllCopiesUnblocksSourceRecv(t *testing.T) {
+	r, w := Pipe[int](0)
+	defer w.Close()
+	copies := r.Copy(2)
+	defer copies[0].Close()
+	defer copies[1].Close()
+
+	started := make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		close(started)
+		_, err := copies[0].Recv()
+		result <- err
+	}()
+	<-started
+	copies[0].Close()
+	copies[1].Close()
+	select {
+	case err := <-result:
+		assert.ErrorIs(t, err, ErrRecvAfterClosed)
+	case <-time.After(3 * time.Second):
+		t.Fatal("closing all copies did not unblock source Recv")
+	}
+}
