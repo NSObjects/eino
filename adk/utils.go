@@ -191,16 +191,20 @@ func (e *agentEventWrapper) consumeStream() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	if e.concatenatedMessage != nil {
+	if e.concatenatedMessage != nil || e.StreamErr != nil {
 		return
 	}
 
 	s := e.AgentEvent.Output.MessageOutput.MessageStream
 	var msgs []Message
 
-	defer s.Close()
+	if e.releaseStream != nil {
+		defer e.releaseStream()
+	} else {
+		defer s.Close()
+	}
 	for {
-		msg, err := s.Recv()
+		msg, err := s.RecvWithContext(e.streamCtx)
 		if err != nil {
 			if err == io.EOF {
 				break
