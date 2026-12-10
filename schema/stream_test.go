@@ -1126,3 +1126,94 @@ func TestPipeCloseAllCopiesUnblocksSourceRecv(t *testing.T) {
 		t.Fatal("closing all copies did not unblock source Recv")
 	}
 }
+
+func TestMergedReaderCloseUnblocksRecv(t *testing.T) {
+	// Exercise both the specialized select and reflect.Select paths,
+	// including named merges with only one source.
+	for _, count := range []int{1, 2, 5, 6, 10} {
+		t.Run(fmt.Sprintf("sources=%d", count), func(t *testing.T) {
+			for _, named := range []bool{false, true} {
+				t.Run(fmt.Sprintf("named=%t", named), func(t *testing.T) {
+					if count == 1 && !named {
+						return // unnamed merge returns the original reader
+					}
+					readers := make([]*StreamReader[int], count)
+					writers := make([]*StreamWriter[int], count)
+					names := make([]string, count)
+					for i := range readers {
+						readers[i], writers[i] = Pipe[int](0)
+						names[i] = fmt.Sprint(i)
+						defer writers[i].Close()
+					}
+					var merged *StreamReader[int]
+					if named {
+						merged = InternalMergeNamedStreamReaders(readers, names)
+					} else {
+						merged = MergeStreamReaders(readers)
+					}
+					defer merged.Close()
+					started := make(chan struct{})
+					result := make(chan error, 1)
+					go func() {
+						close(started)
+						_, err := merged.Recv()
+						result <- err
+					}()
+					<-started
+					// No writer has produced data or EOF.
+					merged.Close()
+					select {
+					case err := <-result:
+						assert.ErrorIs(t, err, ErrRecvAfterClosed)
+					case <-time.After(3 * time.Second):
+						t.Fatal("merged reader close did not unblock Recv")
+					}
+					for _, writer := range writers {
+						assert.True(t, writer.Send(1, nil))
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestMergedReaderClosePreservesNormalSourceEOF(t *testing.T) {
+	for _, count := range []int{2, 6} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			readers := make([]*StreamReader[int], count)
+			names := make([]string, count)
+			for i := range readers {
+				r, w := Pipe[int](1)
+				w.Send(i, nil)
+				w.Close()
+				readers[i] = r
+				names[i] = fmt.Sprint(i)
+			}
+			merged := InternalMergeNamedStreamReaders(readers, names)
+			defer merged.Close()
+			values := make(map[int]bool)
+			ended := make(map[string]bool)
+			for {
+				v, err := merged.Recv()
+				if err == io.EOF {
+					break
+				}
+				if name, ok := GetSourceName(err); ok {
+					assert.False(t, ended[name])
+					ended[name] = true
+					continue
+				}
+				if !assert.NoError(t, err) {
+					break
+				}
+				assert.False(t, values[v])
+				values[v] = true
+			}
+			assert.Len(t, values, count)
+			assert.Len(t, ended, count)
+			merged.Close()
+			_, err := merged.Recv()
+			assert.ErrorIs(t, err, ErrRecvAfterClosed)
+		})
+	}
+}

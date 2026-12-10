@@ -18,56 +18,65 @@ package schema
 
 const maxSelectNum = 5
 
-func receiveN[T any](chosenList []int, ss []*stream[T]) (int, *streamItem[T], bool) {
-	return []func(chosenList []int, ss []*stream[T]) (index int, item *streamItem[T], ok bool){
-		nil,
-		func(chosenList []int, ss []*stream[T]) (int, *streamItem[T], bool) {
-			item, ok := <-ss[chosenList[0]].items
+// receiveN returns index -1 when the merged reader has been closed.
+func receiveN[T any](chosenList []int, ss []*stream[T], closed <-chan struct{}) (int, *streamItem[T], bool) {
+	switch len(chosenList) {
+	case 1:
+		select {
+		case <-closed:
+			return -1, nil, false
+		case item, ok := <-ss[chosenList[0]].items:
 			return chosenList[0], &item, ok
-		},
-		func(chosenList []int, ss []*stream[T]) (int, *streamItem[T], bool) {
-			select {
-			case item, ok := <-ss[chosenList[0]].items:
-				return chosenList[0], &item, ok
-			case item, ok := <-ss[chosenList[1]].items:
-				return chosenList[1], &item, ok
-			}
-		},
-		func(chosenList []int, ss []*stream[T]) (int, *streamItem[T], bool) {
-			select {
-			case item, ok := <-ss[chosenList[0]].items:
-				return chosenList[0], &item, ok
-			case item, ok := <-ss[chosenList[1]].items:
-				return chosenList[1], &item, ok
-			case item, ok := <-ss[chosenList[2]].items:
-				return chosenList[2], &item, ok
-			}
-		},
-		func(chosenList []int, ss []*stream[T]) (int, *streamItem[T], bool) {
-			select {
-			case item, ok := <-ss[chosenList[0]].items:
-				return chosenList[0], &item, ok
-			case item, ok := <-ss[chosenList[1]].items:
-				return chosenList[1], &item, ok
-			case item, ok := <-ss[chosenList[2]].items:
-				return chosenList[2], &item, ok
-			case item, ok := <-ss[chosenList[3]].items:
-				return chosenList[3], &item, ok
-			}
-		},
-		func(chosenList []int, ss []*stream[T]) (int, *streamItem[T], bool) {
-			select {
-			case item, ok := <-ss[chosenList[0]].items:
-				return chosenList[0], &item, ok
-			case item, ok := <-ss[chosenList[1]].items:
-				return chosenList[1], &item, ok
-			case item, ok := <-ss[chosenList[2]].items:
-				return chosenList[2], &item, ok
-			case item, ok := <-ss[chosenList[3]].items:
-				return chosenList[3], &item, ok
-			case item, ok := <-ss[chosenList[4]].items:
-				return chosenList[4], &item, ok
-			}
-		},
-	}[len(chosenList)](chosenList, ss)
+		}
+	case 2:
+		select {
+		case <-closed:
+			return -1, nil, false
+		case item, ok := <-ss[chosenList[0]].items:
+			return chosenList[0], &item, ok
+		case item, ok := <-ss[chosenList[1]].items:
+			return chosenList[1], &item, ok
+		}
+	case 3:
+		select {
+		case <-closed:
+			return -1, nil, false
+		case item, ok := <-ss[chosenList[0]].items:
+			return chosenList[0], &item, ok
+		case item, ok := <-ss[chosenList[1]].items:
+			return chosenList[1], &item, ok
+		case item, ok := <-ss[chosenList[2]].items:
+			return chosenList[2], &item, ok
+		}
+	case 4:
+		select {
+		case <-closed:
+			return -1, nil, false
+		case item, ok := <-ss[chosenList[0]].items:
+			return chosenList[0], &item, ok
+		case item, ok := <-ss[chosenList[1]].items:
+			return chosenList[1], &item, ok
+		case item, ok := <-ss[chosenList[2]].items:
+			return chosenList[2], &item, ok
+		case item, ok := <-ss[chosenList[3]].items:
+			return chosenList[3], &item, ok
+		}
+	case 5:
+		select {
+		case <-closed:
+			return -1, nil, false
+		case item, ok := <-ss[chosenList[0]].items:
+			return chosenList[0], &item, ok
+		case item, ok := <-ss[chosenList[1]].items:
+			return chosenList[1], &item, ok
+		case item, ok := <-ss[chosenList[2]].items:
+			return chosenList[2], &item, ok
+		case item, ok := <-ss[chosenList[3]].items:
+			return chosenList[3], &item, ok
+		case item, ok := <-ss[chosenList[4]].items:
+			return chosenList[4], &item, ok
+		}
+	default:
+		panic("invalid number of selected streams")
+	}
 }
