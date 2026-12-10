@@ -427,3 +427,65 @@ func testAgentEndWithoutSubscribers[M MessageType](t *testing.T, ctx context.Con
 	_, ok = out.Next()
 	require.False(t, ok)
 }
+
+func TestAgentCallbackOutputClose(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) {
+		testCallbackOutputClose(t, schema.AssistantMessage("answer", nil), func(iter *AsyncIterator[*AgentEvent]) func() {
+			out := &AgentCallbackOutput{Events: iter}
+			return out.Close
+		})
+	})
+	t.Run("agentic", func(t *testing.T) {
+		testCallbackOutputClose(t, schema.UserAgenticMessage("answer"), func(iter *AsyncIterator[*TypedAgentEvent[*schema.AgenticMessage]]) func() {
+			out := &TypedAgentCallbackOutput[*schema.AgenticMessage]{Events: iter}
+			return out.Close
+		})
+	})
+}
+
+func testCallbackOutputClose[M MessageType](t *testing.T, message M,
+	closeOutput func(*AsyncIterator[*TypedAgentEvent[M]]) func()) {
+	t.Helper()
+	iter, gen := NewAsyncIteratorPair[*TypedAgentEvent[M]]()
+	defer gen.Close()
+	r, w := schema.Pipe[M](1)
+	defer w.Close()
+	gen.Send(&TypedAgentEvent[M]{Output: &TypedAgentOutput[M]{MessageOutput: &TypedMessageVariant[M]{
+		IsStreaming: true, MessageStream: r,
+	}}})
+	closeFn := closeOutput(iter)
+	closeFn()
+	closeFn()
+	require.True(t, w.Send(message, nil), "buffered event reader must close")
+	_, ok := iter.Next()
+	require.False(t, ok)
+
+	late, lateWriter := schema.Pipe[M](1)
+	defer lateWriter.Close()
+	gen.Send(&TypedAgentEvent[M]{Output: &TypedAgentOutput[M]{MessageOutput: &TypedMessageVariant[M]{
+		IsStreaming: true, MessageStream: late,
+	}}})
+	require.True(t, lateWriter.Send(message, nil), "late event reader must close")
+}
+
+func TestCallbackCloseDoesNotAffectSibling(t *testing.T) {
+	iter, gen := NewAsyncIteratorPair[*AgentEvent]()
+	outs := copyAgentCallbackOutput(&AgentCallbackOutput{Events: iter}, 2)
+	outs[0].Close()
+	defer outs[1].Close()
+	r, w := schema.Pipe[Message](1)
+	message := schema.AssistantMessage("answer", nil)
+	require.False(t, w.Send(message, nil))
+	w.Close()
+	gen.Send(&AgentEvent{Output: &AgentOutput{MessageOutput: &MessageVariant{
+		IsStreaming: true, MessageStream: r,
+	}}})
+	gen.Close()
+	event, ok := outs[1].Events.Next()
+	require.True(t, ok)
+	got, err := event.Output.MessageOutput.GetMessage()
+	require.NoError(t, err)
+	require.Equal(t, message, got)
+	_, ok = outs[1].Events.Next()
+	require.False(t, ok)
+}

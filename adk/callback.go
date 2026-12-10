@@ -43,6 +43,18 @@ type AgentCallbackOutput struct {
 	Events *AsyncIterator[*AgentEvent]
 }
 
+// Close abandons this handler's unconsumed events, releasing their message
+// streams, including events published later. It is safe to call repeatedly.
+// Handlers that read asynchronously should defer Close in their consumer
+// goroutine; handlers that ignore Events should call Close before returning.
+// The handler remains responsible for streams in events already received.
+// Closing this output does not cancel the agent or other callback consumers.
+func (out *AgentCallbackOutput) Close() {
+	if out != nil && out.Events != nil {
+		out.Events.ch.Abandon(closeRetainedOutput[Message])
+	}
+}
+
 // dispatchAgentEndCallbacks reports whether an interested handler owns the
 // callback output. Use the actual filtered handler list from On rather than
 // checking the configured handler count (which includes other timings).
@@ -164,6 +176,18 @@ type TypedAgentCallbackInput[M MessageType] struct {
 type TypedAgentCallbackOutput[M MessageType] struct {
 	// Events provides a stream of agent events. Each handler receives its own copy.
 	Events *AsyncIterator[*TypedAgentEvent[M]]
+}
+
+// Close abandons this handler's unconsumed events, releasing their message
+// streams, including events published later. It is safe to call repeatedly.
+// Handlers that read asynchronously should defer Close in their consumer
+// goroutine; handlers that ignore Events should call Close before returning.
+// The handler remains responsible for streams in events already received.
+// Closing this output does not cancel the agent or other callback consumers.
+func (out *TypedAgentCallbackOutput[M]) Close() {
+	if out != nil && out.Events != nil {
+		out.Events.ch.Abandon(closeRetainedOutput[M])
+	}
 }
 
 // ConvTypedCallbackInput converts a callbacks.CallbackInput to *TypedAgentCallbackInput[M].
