@@ -17,6 +17,7 @@
 package schema
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -1214,6 +1215,137 @@ func TestMergedReaderClosePreservesNormalSourceEOF(t *testing.T) {
 			merged.Close()
 			_, err := merged.Recv()
 			assert.ErrorIs(t, err, ErrRecvAfterClosed)
+		})
+	}
+}
+
+func TestRecvWithContextCopiedReaderCancellationPreservesSibling(t *testing.T) {
+	r, w := Pipe[int](1)
+	defer w.Close()
+	copies := r.Copy(2)
+	defer copies[0].Close()
+	defer copies[1].Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := copies[0].RecvWithContext(ctx)
+		done <- err
+	}()
+	// Wait until the first copy owns the source read, without relying on sleeps.
+	elem := copies[0].csr.parent.subStreamList[0].Load().(*cpStreamElement[int])
+	deadline := time.After(3 * time.Second)
+	for {
+		elem.mu.Lock()
+		reading := elem.reading
+		elem.mu.Unlock()
+		if reading {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("copy never entered source read")
+		default:
+			runtime.Gosched()
+		}
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		assert.ErrorIs(t, err, context.Canceled)
+	case <-time.After(3 * time.Second):
+		t.Fatal("copy did not stop waiting")
+	}
+
+	assert.False(t, w.Send(42, nil))
+	active, stop := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stop()
+	for _, copyReader := range copies {
+		v, err := copyReader.RecvWithContext(active)
+		assert.NoError(t, err)
+		assert.Equal(t, 42, v)
+	}
+}
+
+func TestRecvWithContextCopiedReaderWaitingBehindSibling(t *testing.T) {
+	r, w := Pipe[int](1)
+	defer w.Close()
+	copies := r.Copy(2)
+	defer copies[0].Close()
+	defer copies[1].Close()
+	first := make(chan error, 1)
+	go func() {
+		_, err := copies[0].Recv()
+		first <- err
+	}()
+	elem := copies[0].csr.parent.subStreamList[0].Load().(*cpStreamElement[int])
+	deadline := time.After(3 * time.Second)
+	for {
+		elem.mu.Lock()
+		reading := elem.reading
+		elem.mu.Unlock()
+		if reading {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("sibling did not acquire read")
+		default:
+			runtime.Gosched()
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, err := copies[1].RecvWithContext(ctx)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.False(t, w.Send(9, nil))
+	select {
+	case err := <-first:
+		assert.NoError(t, err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("sibling did not receive")
+	}
+	active, stop := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stop()
+	v, err := copies[1].RecvWithContext(active)
+	assert.NoError(t, err)
+	assert.Equal(t, 9, v)
+}
+
+func TestRecvWithContextProducerErrorIsShared(t *testing.T) {
+	r, w := Pipe[int](1)
+	w.Send(0, context.Canceled)
+	w.Close()
+	copies := r.Copy(2)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for _, copyReader := range copies {
+		defer copyReader.Close()
+		_, err := copyReader.RecvWithContext(ctx)
+		assert.ErrorIs(t, err, context.Canceled)
+		_, err = copyReader.Recv()
+		assert.ErrorIs(t, err, io.EOF)
+	}
+}
+
+func TestRecvWithContextMergedAndConverted(t *testing.T) {
+	for _, count := range []int{2, 6} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			readers := make([]*StreamReader[int], count)
+			for i := range readers {
+				r, w := Pipe[int](1)
+				defer w.Close()
+				readers[i] = r
+			}
+			merged := MergeStreamReaders(readers)
+			converted := StreamReaderWithConvert(merged, func(v int) (int, error) { return v, nil })
+			defer converted.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+			defer cancel()
+			_, err := converted.RecvWithContext(ctx)
+			assert.ErrorIs(t, err, context.DeadlineExceeded)
 		})
 	}
 }

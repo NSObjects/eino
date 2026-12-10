@@ -104,6 +104,40 @@ func (mv *TypedMessageVariant[M]) GetMessage() (M, error) {
 	return mv.Message, nil
 }
 
+// getMessageWithContext owns and closes the stream, including cancellation.
+func (mv *TypedMessageVariant[M]) getMessageWithContext(ctx context.Context) (M, error) {
+	if !mv.IsStreaming {
+		return mv.Message, nil
+	}
+	if ctx.Done() == nil {
+		return mv.GetMessage()
+	}
+
+	defer mv.MessageStream.Close()
+	var zero M
+	var frames []M
+	for {
+		frame, err := mv.MessageStream.RecvWithContext(ctx)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return zero, err
+		}
+		frames = append(frames, frame)
+	}
+	switch msgs := any(frames).(type) {
+	case []*schema.Message:
+		msg, err := schema.ConcatMessages(msgs)
+		return any(msg).(M), err
+	case []*schema.AgenticMessage:
+		msg, err := schema.ConcatAgenticMessages(msgs)
+		return any(msg).(M), err
+	default:
+		panic("unreachable: unknown MessageType")
+	}
+}
+
 type MessageVariant = TypedMessageVariant[*schema.Message]
 
 type messageVariantSerialization struct {

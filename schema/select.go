@@ -18,13 +18,15 @@ package schema
 
 const maxSelectNum = 5
 
-// receiveN returns index -1 when the merged reader has been closed.
-func receiveN[T any](chosenList []int, ss []*stream[T], closed <-chan struct{}) (int, *streamItem[T], bool) {
+// receiveN returns index -1 for reader closure or -2 for context cancellation.
+func receiveN[T any](chosenList []int, ss []*stream[T], closed, done <-chan struct{}) (int, *streamItem[T], bool) {
 	switch len(chosenList) {
 	case 1:
 		select {
 		case <-closed:
 			return -1, nil, false
+		case <-done:
+			return -2, nil, false
 		case item, ok := <-ss[chosenList[0]].items:
 			return chosenList[0], &item, ok
 		}
@@ -32,6 +34,8 @@ func receiveN[T any](chosenList []int, ss []*stream[T], closed <-chan struct{}) 
 		select {
 		case <-closed:
 			return -1, nil, false
+		case <-done:
+			return -2, nil, false
 		case item, ok := <-ss[chosenList[0]].items:
 			return chosenList[0], &item, ok
 		case item, ok := <-ss[chosenList[1]].items:
@@ -41,6 +45,8 @@ func receiveN[T any](chosenList []int, ss []*stream[T], closed <-chan struct{}) 
 		select {
 		case <-closed:
 			return -1, nil, false
+		case <-done:
+			return -2, nil, false
 		case item, ok := <-ss[chosenList[0]].items:
 			return chosenList[0], &item, ok
 		case item, ok := <-ss[chosenList[1]].items:
@@ -52,6 +58,8 @@ func receiveN[T any](chosenList []int, ss []*stream[T], closed <-chan struct{}) 
 		select {
 		case <-closed:
 			return -1, nil, false
+		case <-done:
+			return -2, nil, false
 		case item, ok := <-ss[chosenList[0]].items:
 			return chosenList[0], &item, ok
 		case item, ok := <-ss[chosenList[1]].items:
@@ -65,6 +73,8 @@ func receiveN[T any](chosenList []int, ss []*stream[T], closed <-chan struct{}) 
 		select {
 		case <-closed:
 			return -1, nil, false
+		case <-done:
+			return -2, nil, false
 		case item, ok := <-ss[chosenList[0]].items:
 			return chosenList[0], &item, ok
 		case item, ok := <-ss[chosenList[1]].items:
