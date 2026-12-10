@@ -386,3 +386,44 @@ func TestConvTypedCallbackOutput(t *testing.T) {
 		assert.Nil(t, result)
 	})
 }
+
+func TestAgentEndWithoutSubscribersKeepsStreamOwnership(t *testing.T) {
+	ctx := context.Background()
+	t.Run("legacy", func(t *testing.T) {
+		testAgentEndWithoutSubscribers(t, ctx, schema.AssistantMessage("answer", nil), wrapIterWithOnEnd)
+	})
+	t.Run("agentic", func(t *testing.T) {
+		testAgentEndWithoutSubscribers(t, ctx, schema.UserAgenticMessage("answer"), wrapAgenticIterWithOnEnd)
+	})
+	t.Run("only-start-handler", func(t *testing.T) {
+		handler := callbacks.NewHandlerBuilder().
+			OnStartFn(func(ctx context.Context, _ *callbacks.RunInfo, _ callbacks.CallbackInput) context.Context {
+				return ctx
+			}).
+			Build()
+		runCtx := initAgentCallbacks(ctx, "agent", "test", WithCallbacks(handler))
+		runCtx = callbacks.OnStart(runCtx, &AgentCallbackInput{})
+		testAgentEndWithoutSubscribers(t, runCtx, schema.AssistantMessage("answer", nil), wrapIterWithOnEnd)
+	})
+}
+
+func testAgentEndWithoutSubscribers[M MessageType](t *testing.T, ctx context.Context, message M,
+	wrap func(context.Context, *AsyncIterator[*TypedAgentEvent[M]]) *AsyncIterator[*TypedAgentEvent[M]]) {
+	t.Helper()
+	r, w := schema.Pipe[M](1)
+	defer w.Close()
+	iter, gen := NewAsyncIteratorPair[*TypedAgentEvent[M]]()
+	gen.Send(&TypedAgentEvent[M]{Output: &TypedAgentOutput[M]{MessageOutput: &TypedMessageVariant[M]{
+		IsStreaming: true, MessageStream: r,
+	}}})
+	gen.Close()
+	out := wrap(ctx, iter)
+	event, ok := out.Next()
+	require.True(t, ok)
+	got := event.Output.MessageOutput.MessageStream
+	require.Same(t, r, got, "no subscriber owns a second stream reader")
+	got.Close()
+	require.True(t, w.Send(message, nil), "closing the caller reader must release the source")
+	_, ok = out.Next()
+	require.False(t, ok)
+}

@@ -26,7 +26,6 @@ import (
 
 	"github.com/cloudwego/eino/callbacks"
 	"github.com/cloudwego/eino/compose"
-	icb "github.com/cloudwego/eino/internal/callbacks"
 	"github.com/cloudwego/eino/internal/safe"
 	"github.com/cloudwego/eino/schema"
 )
@@ -489,7 +488,7 @@ func (a *flowAgent) run(
 	cbIter, cbGen := NewAsyncIteratorPair[*AgentEvent]()
 
 	cbOutput := &AgentCallbackOutput{Events: cbIter}
-	icb.On(ctx, cbOutput, icb.BuildOnEndHandleWithCopy(copyAgentCallbackOutput), callbacks.TimingOnEnd, false)
+	hasCallbacks := dispatchAgentEndCallbacks(ctx, cbOutput, copyAgentCallbackOutput)
 
 	defer func() {
 		panicErr := recover()
@@ -507,7 +506,9 @@ func (a *flowAgent) run(
 		event, ok, waitErr := nextOwnedAgentEvent(ctx, aIter)
 		if waitErr != nil {
 			errEvent := &AgentEvent{Err: waitErr}
-			cbGen.Send(copyTypedAgentEvent(errEvent))
+			if hasCallbacks {
+				cbGen.Send(copyTypedAgentEvent(errEvent))
+			}
 			generator.Send(errEvent)
 			return
 		}
@@ -516,7 +517,9 @@ func (a *flowAgent) run(
 		}
 		if event == nil {
 			errEvent := &AgentEvent{Err: fmt.Errorf("agent '%s' returned nil event", a.Name(ctx))}
-			cbGen.Send(copyTypedAgentEvent(errEvent))
+			if hasCallbacks {
+				cbGen.Send(copyTypedAgentEvent(errEvent))
+			}
 			generator.Send(errEvent)
 			return
 		}
@@ -547,10 +550,14 @@ func (a *flowAgent) run(
 		if exactRunPathMatch(runCtx.RunPath, event.RunPath) {
 			lastAction = event.Action
 		}
-		copied := copyTypedAgentEvent(event)
-		setAutomaticClose(copied)
-		setAutomaticClose(event)
-		cbGen.Send(copied)
+		if hasCallbacks {
+			copied := copyTypedAgentEvent(event)
+			setAutomaticClose(copied)
+			setAutomaticClose(event)
+			cbGen.Send(copied)
+		} else {
+			setAutomaticClose(event)
+		}
 		generator.Send(event)
 	}
 
@@ -612,7 +619,7 @@ func exactRunPathMatch(aPath, bPath []RunStep) bool {
 func wrapIterWithOnEnd(ctx context.Context, iter *AsyncIterator[*AgentEvent]) *AsyncIterator[*AgentEvent] {
 	cbIter, cbGen := NewAsyncIteratorPair[*AgentEvent]()
 	cbOutput := &AgentCallbackOutput{Events: cbIter}
-	icb.On(ctx, cbOutput, icb.BuildOnEndHandleWithCopy(copyAgentCallbackOutput), callbacks.TimingOnEnd, false)
+	hasCallbacks := dispatchAgentEndCallbacks(ctx, cbOutput, copyAgentCallbackOutput)
 
 	outIter, outGen := NewAsyncIteratorPair[*AgentEvent]()
 	go func() {
@@ -624,15 +631,18 @@ func wrapIterWithOnEnd(ctx context.Context, iter *AsyncIterator[*AgentEvent]) *A
 			event, ok, waitErr := nextOwnedAgentEvent(ctx, iter)
 			if waitErr != nil {
 				errEvent := &AgentEvent{Err: waitErr}
-				cbGen.Send(copyTypedAgentEvent(errEvent))
+				if hasCallbacks {
+					cbGen.Send(copyTypedAgentEvent(errEvent))
+				}
 				outGen.Send(errEvent)
 				return
 			}
 			if !ok {
 				break
 			}
-			copied := copyTypedAgentEvent(event)
-			cbGen.Send(copied)
+			if hasCallbacks {
+				cbGen.Send(copyTypedAgentEvent(event))
+			}
 			outGen.Send(event)
 		}
 	}()
@@ -757,7 +767,7 @@ func (a *typedFlowAgent[M]) run(
 
 	agenticCbIter, agenticCbGen := NewAsyncIteratorPair[*TypedAgentEvent[*schema.AgenticMessage]]()
 	cbOutput := &TypedAgentCallbackOutput[*schema.AgenticMessage]{Events: agenticCbIter}
-	icb.On(ctx, cbOutput, icb.BuildOnEndHandleWithCopy(copyTypedCallbackOutput[*schema.AgenticMessage]), callbacks.TimingOnEnd, false)
+	hasCallbacks := dispatchAgentEndCallbacks(ctx, cbOutput, copyTypedCallbackOutput[*schema.AgenticMessage])
 
 	defer func() {
 		panicErr := recover()
@@ -774,7 +784,9 @@ func (a *typedFlowAgent[M]) run(
 		event, ok, waitErr := nextOwnedAgentEvent(ctx, aIter)
 		if waitErr != nil {
 			errEvent := &TypedAgentEvent[M]{Err: waitErr}
-			agenticCbGen.Send(any(copyTypedAgentEvent(errEvent)).(*TypedAgentEvent[*schema.AgenticMessage]))
+			if hasCallbacks {
+				agenticCbGen.Send(any(copyTypedAgentEvent(errEvent)).(*TypedAgentEvent[*schema.AgenticMessage]))
+			}
 			generator.Send(errEvent)
 			return
 		}
@@ -783,7 +795,9 @@ func (a *typedFlowAgent[M]) run(
 		}
 		if event == nil {
 			errEvent := &TypedAgentEvent[M]{Err: fmt.Errorf("agent '%s' returned nil event", a.Name(ctx))}
-			agenticCbGen.Send(any(copyTypedAgentEvent(errEvent)).(*TypedAgentEvent[*schema.AgenticMessage]))
+			if hasCallbacks {
+				agenticCbGen.Send(any(copyTypedAgentEvent(errEvent)).(*TypedAgentEvent[*schema.AgenticMessage]))
+			}
 			generator.Send(errEvent)
 			return
 		}
@@ -799,10 +813,14 @@ func (a *typedFlowAgent[M]) run(
 			addTypedEvent(runCtx.Session, copied)
 		}
 
-		agenticCopied := copyTypedAgentEvent(event)
-		typedSetAutomaticClose(agenticCopied)
-		typedSetAutomaticClose(event)
-		agenticCbGen.Send(any(agenticCopied).(*TypedAgentEvent[*schema.AgenticMessage]))
+		if hasCallbacks {
+			agenticCopied := copyTypedAgentEvent(event)
+			typedSetAutomaticClose(agenticCopied)
+			typedSetAutomaticClose(event)
+			agenticCbGen.Send(any(agenticCopied).(*TypedAgentEvent[*schema.AgenticMessage]))
+		} else {
+			typedSetAutomaticClose(event)
+		}
 		generator.Send(event)
 	}
 }
@@ -810,7 +828,7 @@ func (a *typedFlowAgent[M]) run(
 func wrapAgenticIterWithOnEnd(ctx context.Context, iter *AsyncIterator[*TypedAgentEvent[*schema.AgenticMessage]]) *AsyncIterator[*TypedAgentEvent[*schema.AgenticMessage]] {
 	cbIter, cbGen := NewAsyncIteratorPair[*TypedAgentEvent[*schema.AgenticMessage]]()
 	cbOutput := &TypedAgentCallbackOutput[*schema.AgenticMessage]{Events: cbIter}
-	icb.On(ctx, cbOutput, icb.BuildOnEndHandleWithCopy(copyTypedCallbackOutput[*schema.AgenticMessage]), callbacks.TimingOnEnd, false)
+	hasCallbacks := dispatchAgentEndCallbacks(ctx, cbOutput, copyTypedCallbackOutput[*schema.AgenticMessage])
 
 	outIter, outGen := NewAsyncIteratorPair[*TypedAgentEvent[*schema.AgenticMessage]]()
 	go func() {
@@ -822,15 +840,18 @@ func wrapAgenticIterWithOnEnd(ctx context.Context, iter *AsyncIterator[*TypedAge
 			event, ok, waitErr := nextOwnedAgentEvent(ctx, iter)
 			if waitErr != nil {
 				errEvent := &TypedAgentEvent[*schema.AgenticMessage]{Err: waitErr}
-				cbGen.Send(copyTypedAgentEvent(errEvent))
+				if hasCallbacks {
+					cbGen.Send(copyTypedAgentEvent(errEvent))
+				}
 				outGen.Send(errEvent)
 				return
 			}
 			if !ok {
 				break
 			}
-			copied := copyTypedAgentEvent(event)
-			cbGen.Send(copied)
+			if hasCallbacks {
+				cbGen.Send(copyTypedAgentEvent(event))
+			}
 			outGen.Send(event)
 		}
 	}()

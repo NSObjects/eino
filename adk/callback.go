@@ -43,6 +43,19 @@ type AgentCallbackOutput struct {
 	Events *AsyncIterator[*AgentEvent]
 }
 
+// dispatchAgentEndCallbacks reports whether an interested handler owns the
+// callback output. Use the actual filtered handler list from On rather than
+// checking the configured handler count (which includes other timings).
+func dispatchAgentEndCallbacks[T any](ctx context.Context, output T, copyFn func(T, int) []T) bool {
+	dispatched := false
+	handle := icb.BuildOnEndHandleWithCopy(copyFn)
+	icb.On(ctx, output, func(ctx context.Context, out T, info *icb.RunInfo, handlers []icb.Handler) (context.Context, T) {
+		dispatched = len(handlers) > 0
+		return handle(ctx, out, info, handlers)
+	}, callbacks.TimingOnEnd, false)
+	return dispatched
+}
+
 func copyTypedEventIterator[M MessageType](iter *AsyncIterator[*TypedAgentEvent[M]], n int) []*AsyncIterator[*TypedAgentEvent[M]] {
 	if n <= 0 {
 		return nil
