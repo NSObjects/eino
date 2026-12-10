@@ -542,7 +542,7 @@ func (a *flowAgent) run(
 			copied := copyTypedAgentEvent(event)
 			setAutomaticClose(copied)
 			setAutomaticClose(event)
-			runCtx.Session.addEvent(copied)
+			runCtx.Session.addEventWithContext(ctx, copied)
 		}
 		// Action gating uses exact run-path match as well:
 		// only actions originating from this agent execution (not child/tool runs)
@@ -810,7 +810,7 @@ func (a *typedFlowAgent[M]) run(
 			copied := copyTypedAgentEvent(event)
 			typedSetAutomaticClose(copied)
 			typedSetAutomaticClose(event)
-			addTypedEvent(runCtx.Session, copied)
+			addTypedEventWithContext(ctx, runCtx.Session, copied)
 		}
 
 		if hasCallbacks {
