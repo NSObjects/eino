@@ -514,6 +514,8 @@ type multiArrayReader[T any] struct {
 
 type multiStreamReader[T any] struct {
 	automaticClose bool
+	closed         chan struct{}
+	closeOnce      sync.Once
 	// Retain finalizer owners when a merge takes their underlying streams.
 	closeOwners []*StreamReader[T]
 	sts         []*stream[T]
@@ -526,9 +528,11 @@ type multiStreamReader[T any] struct {
 }
 
 func newMultiStreamReader[T any](sts []*stream[T]) *multiStreamReader[T] {
+	closed := make(chan struct{})
 	var itemsCases []reflect.SelectCase
 	if len(sts) > maxSelectNum {
-		itemsCases = make([]reflect.SelectCase, len(sts))
+		itemsCases = make([]reflect.SelectCase, len(sts)+1)
+		itemsCases[len(sts)] = reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(closed)}
 		for i, st := range sts {
 			itemsCases[i] = reflect.SelectCase{
 				Dir:  reflect.SelectRecv,
@@ -544,6 +548,7 @@ func newMultiStreamReader[T any](sts []*stream[T]) *multiStreamReader[T] {
 
 	return &multiStreamReader[T]{
 		sts:        sts,
+		closed:     closed,
 		itemsCases: itemsCases,
 		nonClosed:  nonClosed,
 	}
@@ -551,12 +556,25 @@ func newMultiStreamReader[T any](sts []*stream[T]) *multiStreamReader[T] {
 
 func (msr *multiStreamReader[T]) recv() (T, error) {
 	defer runtime.KeepAlive(msr)
-	for len(msr.nonClosed) > 0 {
+	var zero T
+	for {
+		// Do not consume buffered items on a receive started after Close.
+		select {
+		case <-msr.closed:
+			return zero, ErrRecvAfterClosed
+		default:
+		}
+		if len(msr.nonClosed) == 0 {
+			return zero, io.EOF
+		}
 		var chosen int
 		var ok bool
 		if len(msr.nonClosed) > maxSelectNum {
 			var recv reflect.Value
 			chosen, recv, ok = reflect.Select(msr.itemsCases)
+			if chosen == len(msr.sts) {
+				return zero, ErrRecvAfterClosed
+			}
 			if ok {
 				item := recv.Interface().(streamItem[T])
 				return item.chunk, item.err
@@ -564,7 +582,10 @@ func (msr *multiStreamReader[T]) recv() (T, error) {
 			msr.itemsCases[chosen].Chan = reflect.Value{}
 		} else {
 			var item *streamItem[T]
-			chosen, item, ok = receiveN(msr.nonClosed, msr.sts)
+			chosen, item, ok = receiveN(msr.nonClosed, msr.sts, msr.closed)
+			if chosen < 0 {
+				return zero, ErrRecvAfterClosed
+			}
 			if ok {
 				return item.chunk, item.err
 			}
@@ -583,9 +604,6 @@ func (msr *multiStreamReader[T]) recv() (T, error) {
 			return t, &SourceEOF{msr.sourceReaderNames[chosen]}
 		}
 	}
-
-	var t T
-	return t, io.EOF
 }
 
 func (msr *multiStreamReader[T]) nonClosedStreams() []*stream[T] {
@@ -599,9 +617,14 @@ func (msr *multiStreamReader[T]) nonClosedStreams() []*stream[T] {
 }
 
 func (msr *multiStreamReader[T]) close() {
-	for _, s := range msr.sts {
-		s.closeRecv()
-	}
+	msr.closeOnce.Do(func() {
+		// Wake the merged reader before closing bridges, whose source
+		// cleanup may take longer. Close never mutates receive-owned state.
+		close(msr.closed)
+		for _, s := range msr.sts {
+			s.closeRecv()
+		}
+	})
 }
 
 func (msr *multiStreamReader[T]) setAutomaticClose() {
