@@ -104,6 +104,27 @@ func (r *TypedRunner[M]) Run(ctx context.Context, messages []M,
 	return typedRunnerRunImpl(r.a, r.enableStreaming, r.store, ctx, messages, opts...)
 }
 
+// RunWithConsumerCancellation starts an execution whose event forwarding
+// observes the caller's Go context. It returns a stop function that cancels
+// the run and abandons the returned event queue, disposing of buffered and
+// later message streams. The caller must defer stop even when consuming to
+// EOF, and close the message streams of events it has already received.
+// Stop is safe to call repeatedly; it does not wait for producer EOF.
+//
+// This is an abrupt consumer abort, not ADK's checkpoint-aware WithCancel.
+// It does not force arbitrary user agents, providers or callbacks to return,
+// nor close streams already transferred to independent callback consumers.
+// The ordinary Run method retains its existing behavior.
+func (r *TypedRunner[M]) RunWithConsumerCancellation(ctx context.Context, messages []M,
+	opts ...AgentRunOption) (*AsyncIterator[*TypedAgentEvent[M]], context.CancelFunc) {
+	runCtx, cancel := context.WithCancel(ctx)
+	iter := r.Run(withEventConsumerWaitContext(runCtx), messages, opts...)
+	return iter, func() {
+		cancel()
+		iter.ch.Abandon(closeRetainedOutput[M])
+	}
+}
+
 // Query is a convenience method that starts a new execution with a single user query string.
 func (r *TypedRunner[M]) Query(ctx context.Context,
 	query string, opts ...AgentRunOption) *AsyncIterator[*TypedAgentEvent[M]] {
