@@ -23,6 +23,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1426,4 +1427,37 @@ func TestAgentTool_InvokableRun_ForwardsStreamWithTrailingAction(t *testing.T) {
 	require.Equal(t, "ab", got.output)
 	require.Equal(t, "ab", forwarded)
 	require.Equal(t, []any{"audit complete"}, actions)
+}
+
+func TestAgentTool_InvokableRun_ContextCancelWhileWaitingForEvents(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	agent := &delayedAgentToolEventAgent{started: make(chan struct{}), release: make(chan struct{})}
+	defer close(agent.release)
+
+	type result struct {
+		output string
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		output, err := NewAgentTool(ctx, agent).(tool.InvokableTool).InvokableRun(ctx, `{"request":"q"}`)
+		done <- result{output, err}
+	}()
+
+	select {
+	case <-agent.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("agent did not start")
+	}
+	cancel()
+	// The agent is deliberately still waiting for release, so no EOF has
+	// been sent. The outer invocation must nevertheless return.
+	select {
+	case got := <-done:
+		assert.Empty(t, got.output)
+		require.ErrorIs(t, got.err, context.Canceled)
+	case <-time.After(3 * time.Second):
+		t.Fatal("AgentTool did not return after context cancellation")
+	}
 }

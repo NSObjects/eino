@@ -412,3 +412,87 @@ func TestUnboundedChan_ReceiveWithContextDeadline(t *testing.T) {
 		t.Fatalf("expected deadline exceeded, got %v", ctx.Err())
 	}
 }
+
+func TestUnboundedChan_AbandonReleasesBufferedAndFutureSends(t *testing.T) {
+	ch := NewUnboundedChan[int]()
+	ch.Send(1)
+	ch.Send(2)
+	var values []int
+	ch.Abandon(func(v int) {
+		// A callback must be able to reenter without holding the queue lock.
+		if ch.TrySend(100) {
+			t.Error("abandoned queue accepted TrySend")
+		}
+		values = append(values, v)
+	})
+	ch.Send(3)
+	ch.Abandon(func(int) { t.Error("discard callback replaced") })
+	if len(values) != 3 || values[0] != 1 || values[1] != 2 || values[2] != 3 {
+		t.Fatalf("unexpected discarded values: %v", values)
+	}
+	if len(ch.buffer) != 0 {
+		t.Fatal("abandoned queue retained data")
+	}
+	if _, ok := ch.Receive(); ok {
+		t.Fatal("abandoned queue returned a value")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, ok := ch.ReceiveWithContext(ctx); ok {
+		t.Fatal("abandoned queue returned a value with context")
+	}
+	ch.Close()
+}
+
+func TestUnboundedChan_AbandonConcurrentSends(t *testing.T) {
+	ch := NewUnboundedChan[int]()
+	const count = 128
+	discarded := make(chan int, count)
+	var wg sync.WaitGroup
+	for i := 0; i < count; i++ {
+		wg.Add(1)
+		go func(v int) {
+			defer wg.Done()
+			ch.Send(v)
+		}(i)
+	}
+	ch.Abandon(func(v int) { discarded <- v })
+	wg.Wait()
+	ch.Close()
+	close(discarded)
+	seen := make(map[int]bool, count)
+	for v := range discarded {
+		if seen[v] {
+			t.Fatalf("discarded value %d twice", v)
+		}
+		seen[v] = true
+	}
+	if len(seen) != count {
+		t.Fatalf("discarded %d values, want %d", len(seen), count)
+	}
+}
+
+func TestUnboundedChan_AbandonWakesWaiters(t *testing.T) {
+	ch := NewUnboundedChan[int]()
+	defer ch.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	observed := &receiveObservedContext{Context: ctx, entered: make(chan struct{})}
+	done := make(chan struct{}, 2)
+	go func() {
+		if _, ok := ch.ReceiveWithContext(observed); ok {
+			t.Error("abandoned queue returned a value")
+		}
+		done <- struct{}{}
+	}()
+	awaitReceiveSignal(t, observed.entered)
+	go func() {
+		if _, ok := ch.Receive(); ok {
+			t.Error("abandoned queue returned a value")
+		}
+		done <- struct{}{}
+	}()
+	ch.Abandon(func(int) {})
+	awaitReceiveSignal(t, done)
+	awaitReceiveSignal(t, done)
+}
