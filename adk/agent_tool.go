@@ -152,6 +152,9 @@ func (at *typedAgentTool[M]) Info(ctx context.Context) (*schema.ToolInfo, error)
 }
 
 func (at *typedAgentTool[M]) InvokableRun(ctx context.Context, argumentsInJSON string, opts ...tool.Option) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("agent tool context done: %w", err)
+	}
 	if cancelCtx := getCancelContext(ctx); cancelCtx != nil {
 		cancelCtx.markCheckpointAwareDescendant()
 	}
@@ -226,8 +229,18 @@ func (at *typedAgentTool[M]) InvokableRun(ctx context.Context, argumentsInJSON s
 	var lastOutputEvent *TypedAgentEvent[M]
 
 	for {
-		event, ok := iter.Next()
+		// Go context cancellation is terminal for this invocation. ADK's
+		// checkpoint-aware cancelContext is separate; its interrupt events
+		// must continue through the normal iterator path.
+		event, ok := iter.NextWithContext(ctx)
 		if !ok {
+			if err := ctx.Err(); err != nil {
+				closeRetainedOutput(lastOutputEvent)
+				// The runner may still be publishing events. Dispose of
+				// buffered and late outputs without blocking on producer EOF.
+				iter.ch.Abandon(closeRetainedOutput[M])
+				return "", fmt.Errorf("agent tool context done: %w", err)
+			}
 			break
 		}
 

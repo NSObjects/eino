@@ -28,6 +28,7 @@ type UnboundedChan[T any] struct {
 	notEmpty *sync.Cond    // Condition variable to wait for data
 	changed  chan struct{} // Lazily created broadcast channel for cancellable waiters.
 	closed   bool          // Indicates if the channel has been closed
+	discard  func(T)       // Non-nil after the receiver abandons the queue.
 }
 
 // NewUnboundedChan initializes and returns an UnboundedChan
@@ -40,24 +41,30 @@ func NewUnboundedChan[T any]() *UnboundedChan[T] {
 // Send puts an item into the channel
 func (ch *UnboundedChan[T]) Send(value T) {
 	ch.mutex.Lock()
-	defer ch.mutex.Unlock()
-
 	if ch.closed {
+		ch.mutex.Unlock()
 		panic("send on closed channel")
+	}
+	if discard := ch.discard; discard != nil {
+		ch.mutex.Unlock()
+		discard(value)
+		return
 	}
 
 	ch.buffer = append(ch.buffer, value)
 	ch.notEmpty.Signal() // Wake up one goroutine waiting to receive
 	ch.broadcastLocked()
+	ch.mutex.Unlock()
 }
 
 // TrySend attempts to put an item into the channel.
-// Returns false if the channel is closed, true otherwise.
+// Returns false if the channel is closed or abandoned; the caller retains
+// ownership of the value on failure.
 func (ch *UnboundedChan[T]) TrySend(value T) bool {
 	ch.mutex.Lock()
 	defer ch.mutex.Unlock()
 
-	if ch.closed {
+	if ch.closed || ch.discard != nil {
 		return false
 	}
 
@@ -74,7 +81,7 @@ func (ch *UnboundedChan[T]) Receive() (T, bool) {
 	ch.mutex.Lock()
 	defer ch.mutex.Unlock()
 
-	for len(ch.buffer) == 0 && !ch.closed {
+	for len(ch.buffer) == 0 && !ch.closed && ch.discard == nil {
 		ch.notEmpty.Wait()
 	}
 
@@ -108,7 +115,7 @@ func (ch *UnboundedChan[T]) ReceiveWithContext(ctx context.Context) (T, bool) {
 			ch.mutex.Unlock()
 			return val, true
 		}
-		if ch.closed {
+		if ch.closed || ch.discard != nil {
 			ch.mutex.Unlock()
 			return zero, false
 		}
@@ -144,6 +151,33 @@ func (ch *UnboundedChan[T]) popLocked() T {
 	ch.buffer[0] = zero
 	ch.buffer = ch.buffer[1:]
 	return val
+}
+
+// Abandon stops receiving and disposes of buffered values and subsequent Send
+// values using discard. Unlike Close it does not signal that the producer has
+// finished; producers can continue sending until they close the queue.
+// TrySend instead returns false and leaves disposal to its caller.
+// The callback must be non-nil and safe for concurrent calls. It runs outside
+// the queue lock; the first Abandon call owns cleanup, later calls are no-ops.
+func (ch *UnboundedChan[T]) Abandon(discard func(T)) {
+	if discard == nil {
+		panic("nil discard callback")
+	}
+	ch.mutex.Lock()
+	if ch.discard != nil {
+		ch.mutex.Unlock()
+		return
+	}
+	ch.discard = discard
+	pending := ch.buffer
+	ch.buffer = nil
+	ch.notEmpty.Broadcast()
+	ch.broadcastLocked()
+	ch.mutex.Unlock()
+
+	for _, value := range pending {
+		discard(value)
+	}
 }
 
 // Close marks the channel as closed
