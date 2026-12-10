@@ -20,6 +20,7 @@ package deep
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/bytedance/sonic"
 
@@ -83,6 +84,9 @@ type TypedConfig[M adk.MessageType] struct {
 	// TaskToolDescriptionGenerator allows customizing the description for the task tool.
 	// If provided, this function generates the tool description based on available subagents.
 	TaskToolDescriptionGenerator func(ctx context.Context, availableAgents []adk.TypedAgent[M]) (string, error)
+	// TaskToolTimeout limits each task invocation, including resumed tasks.
+	// Non-positive values disable the additional deadline. Parent deadlines still apply.
+	TaskToolTimeout time.Duration
 
 	Middlewares []adk.AgentMiddleware
 
@@ -141,6 +145,7 @@ func NewTyped[M adk.MessageType](ctx context.Context, cfg *TypedConfig[M]) (adk.
 			cfg.Middlewares,
 			append(handlers, cfg.Handlers...),
 			cfg.ModelFailoverConfig,
+			cfg.TaskToolTimeout,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to new task tool: %w", err)

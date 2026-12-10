@@ -18,13 +18,16 @@ package deep
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
 	"github.com/cloudwego/eino/adk"
@@ -57,7 +60,9 @@ func (s *compatCheckpointStore) Get(_ context.Context, key string) ([]byte, bool
 }
 
 type interruptingSubAgentTool struct {
-	name string
+	name         string
+	waitDeadline bool
+	observed     chan error
 }
 
 func (t *interruptingSubAgentTool) Info(_ context.Context) (*schema.ToolInfo, error) {
@@ -72,6 +77,11 @@ func (t *interruptingSubAgentTool) Info(_ context.Context) (*schema.ToolInfo, er
 
 func (t *interruptingSubAgentTool) InvokableRun(ctx context.Context, argumentsInJSON string, _ ...tool.Option) (string, error) {
 	_, _, _ = tool.GetInterruptState[string](ctx)
+	if t.waitDeadline {
+		<-ctx.Done()
+		t.observed <- ctx.Err()
+		return "", ctx.Err()
+	}
 	return "resumed", nil
 }
 
@@ -86,9 +96,10 @@ func readTestdataBytes(t *testing.T, filename string) []byte {
 	return b
 }
 
-func runDeepAgentCheckpointCompat(t *testing.T, checkpointID string, filename string) {
+func runDeepAgentCheckpointCompat(t *testing.T, checkpointID string, filename string, timeout time.Duration, expectTimeout bool) {
 	t.Helper()
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 
 	data := readTestdataBytes(t, filename)
 
@@ -99,7 +110,7 @@ func runDeepAgentCheckpointCompat(t *testing.T, checkpointID string, filename st
 	defer ctrl.Finish()
 
 	interruptToolName := "interrupt_in_subagent_tool"
-	subTool := &interruptingSubAgentTool{name: interruptToolName}
+	subTool := &interruptingSubAgentTool{name: interruptToolName, waitDeadline: expectTimeout, observed: make(chan error, 1)}
 
 	deepModel := mockModel.NewMockBaseChatModel(ctrl)
 	subModel := mockModel.NewMockBaseChatModel(ctrl)
@@ -135,6 +146,7 @@ func runDeepAgentCheckpointCompat(t *testing.T, checkpointID string, filename st
 		MaxIteration:           4,
 		WithoutWriteTodos:      true,
 		WithoutGeneralSubAgent: true,
+		TaskToolTimeout:        timeout,
 	})
 	assert.NoError(t, err)
 
@@ -148,10 +160,15 @@ func runDeepAgentCheckpointCompat(t *testing.T, checkpointID string, filename st
 
 	var sawDeepDone bool
 	var sawAnyOutput bool
+	var sawTimeout bool
 	for {
-		ev, ok := it.Next()
+		ev, ok := it.NextWithContext(ctx)
 		if !ok {
 			break
+		}
+		if expectTimeout && errors.Is(ev.Err, context.DeadlineExceeded) {
+			sawTimeout = true
+			continue
 		}
 		assert.NoError(t, ev.Err)
 		if ev.Output != nil && ev.Output.MessageOutput != nil && ev.Output.MessageOutput.Message != nil {
@@ -163,6 +180,18 @@ func runDeepAgentCheckpointCompat(t *testing.T, checkpointID string, filename st
 		}
 	}
 
+	require.NoError(t, ctx.Err(), "the task must finish before the parent deadline")
+	if expectTimeout {
+		require.True(t, sawTimeout, "the resumed task should report a deadline error")
+		require.False(t, sawDeepDone)
+		select {
+		case err := <-subTool.observed:
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+		case <-time.After(3 * time.Second):
+			t.Fatal("resumed subagent did not observe its deadline")
+		}
+		return
+	}
 	assert.True(t, sawAnyOutput)
 	assert.True(t, sawDeepDone)
 }
@@ -197,7 +226,11 @@ func TestDeepAgentCheckpointCompat_V0_8_Resume(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			runDeepAgentCheckpointCompat(t, tc.checkpointID, tc.filename)
+			runDeepAgentCheckpointCompat(t, tc.checkpointID, tc.filename, 5*time.Second, false)
 		})
 	}
+}
+
+func TestDeepAgentCheckpointResumeTaskTimeout(t *testing.T) {
+	runDeepAgentCheckpointCompat(t, "checkpoint_compat_v0_8_4", "checkpoint_data_v0.8.4.bin", time.Second, true)
 }

@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/bytedance/sonic"
 
@@ -42,6 +43,7 @@ var (
 type AgentToolOptions struct {
 	fullChatHistoryAsInput bool
 	agentInputSchema       *schema.ParamsOneOf
+	timeout                time.Duration
 }
 
 type AgentToolOption func(*AgentToolOptions)
@@ -57,6 +59,18 @@ func WithFullChatHistoryAsInput() AgentToolOption {
 func WithAgentInputSchema(schema *schema.ParamsOneOf) AgentToolOption {
 	return func(options *AgentToolOptions) {
 		options.agentInputSchema = schema
+	}
+}
+
+// WithAgentToolTimeout limits each AgentTool invocation, including a resumed
+// invocation, using a child context. Non-positive durations disable this
+// additional deadline (the caller's deadline still applies).
+// The deadline covers event waiting and final message aggregation; user
+// agents, models and callbacks must cooperate with context cancellation.
+// A timeout is an execution error, not a resumable ADK interrupt.
+func WithAgentToolTimeout(timeout time.Duration) AgentToolOption {
+	return func(options *AgentToolOptions) {
+		options.timeout = timeout
 	}
 }
 
@@ -100,6 +114,7 @@ func NewAgentTool(_ context.Context, agent Agent, options ...AgentToolOption) to
 		agent:                  agent,
 		fullChatHistoryAsInput: opts.fullChatHistoryAsInput,
 		inputSchema:            opts.agentInputSchema,
+		timeout:                opts.timeout,
 	}
 }
 
@@ -114,6 +129,7 @@ func NewTypedAgentTool[M MessageType](_ context.Context, agent TypedAgent[M], op
 		agent:                  agent,
 		fullChatHistoryAsInput: opts.fullChatHistoryAsInput,
 		inputSchema:            opts.agentInputSchema,
+		timeout:                opts.timeout,
 	}
 }
 
@@ -122,6 +138,7 @@ type typedAgentTool[M MessageType] struct {
 
 	fullChatHistoryAsInput bool
 	inputSchema            *schema.ParamsOneOf
+	timeout                time.Duration
 }
 
 type agentTool = typedAgentTool[*schema.Message]
@@ -178,6 +195,11 @@ func nextOwnedAgentEvent[M MessageType](ctx context.Context, iter *AsyncIterator
 }
 
 func (at *typedAgentTool[M]) InvokableRun(ctx context.Context, argumentsInJSON string, opts ...tool.Option) (string, error) {
+	if at.timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, at.timeout)
+		defer cancel()
+	}
 	if err := ctx.Err(); err != nil {
 		return "", fmt.Errorf("agent tool context done: %w", err)
 	}
