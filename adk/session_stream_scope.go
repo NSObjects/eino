@@ -57,6 +57,7 @@ func (s *sessionStreamScope) track(closeReader func()) func() {
 func (l *sessionStreamLease) release() {
 	l.once.Do(func() {
 		l.close()
+		l.close = nil
 		l.scope.mu.Lock()
 		delete(l.scope.readers, l)
 		l.scope.mu.Unlock()
