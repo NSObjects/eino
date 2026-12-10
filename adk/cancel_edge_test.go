@@ -460,9 +460,13 @@ func TestWithCancel_RecursiveDoesNotTargetAgentEmbeddedInMiddleware(t *testing.T
 		t.Fatal("middleware's embedded agent did not start")
 	}
 
+	// AgentCancelFunc returns once the request is committed. Only Wait
+	// needs to run asynchronously. Releasing the inner model before the
+	// request is committed races with the outer agent's model safe-point.
+	handle, contributed := cancelFn(WithAgentCancelMode(CancelAfterChatModel), WithRecursive())
+	require.True(t, contributed)
 	cancelDone := make(chan error, 1)
 	go func() {
-		handle, _ := cancelFn(WithAgentCancelMode(CancelAfterChatModel), WithRecursive())
 		cancelDone <- handle.Wait()
 	}()
 
