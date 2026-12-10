@@ -952,7 +952,7 @@ func TestWrapIterWithCancelCtxPublishesCompletionBeforeEOF(t *testing.T) {
 		cc := newCancelContext()
 		iter, gen := NewAsyncIteratorPair[*AgentEvent]()
 		gen.Close()
-		wrapped := wrapIterWithCancelCtx(iter, cc)
+		wrapped := wrapIterWithCancelCtx(context.Background(), iter, cc)
 		_, ok := wrapped.Next()
 		require.False(t, ok)
 		select {

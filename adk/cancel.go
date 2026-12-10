@@ -973,7 +973,7 @@ func (cc *cancelContext) buildCancelFunc() AgentCancelFunc {
 // were passed through unconverted, markDone would transition stateCancelling→stateDone
 // before the Runner goroutine could call createAndMarkCancelHandled, causing it
 // to fail the CAS.
-func wrapIterWithCancelCtx[M MessageType](iter *AsyncIterator[*TypedAgentEvent[M]], cancelCtx *cancelContext) *AsyncIterator[*TypedAgentEvent[M]] {
+func wrapIterWithCancelCtx[M MessageType](ctx context.Context, iter *AsyncIterator[*TypedAgentEvent[M]], cancelCtx *cancelContext) *AsyncIterator[*TypedAgentEvent[M]] {
 	if cancelCtx == nil {
 		return iter
 	}
@@ -983,7 +983,11 @@ func wrapIterWithCancelCtx[M MessageType](iter *AsyncIterator[*TypedAgentEvent[M
 		defer gen.Close()
 		defer cancelCtx.markDone()
 		for {
-			event, ok := iter.Next()
+			event, ok, waitErr := nextOwnedAgentEvent(ctx, iter)
+			if waitErr != nil {
+				gen.Send(&TypedAgentEvent[M]{Err: waitErr})
+				return
+			}
 			if !ok {
 				break
 			}

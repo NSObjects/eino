@@ -382,7 +382,7 @@ func (a *flowAgent) Run(ctx context.Context, input *AgentInput, opts ...AgentRun
 		ctx = withCancelContext(ctx, cancelCtx)
 		filteredOpts := filterCancelOption(filterCallbackHandlersForNestedAgents(agentName, opts))
 		iter := wf.Run(ctx, input, filteredOpts...)
-		iter = wrapIterWithCancelCtx(iter, cancelCtx)
+		iter = wrapIterWithCancelCtx(ctx, iter, cancelCtx)
 		return wrapIterWithOnEnd(ctx, iter)
 	}
 
@@ -392,7 +392,7 @@ func (a *flowAgent) Run(ctx context.Context, input *AgentInput, opts ...AgentRun
 
 	go a.run(withCancelContext(ctx, cancelCtx), withCancelContext(ctxForSubAgents, cancelCtx), runCtx, aIter, generator, filterCancelOption(opts)...)
 
-	return wrapIterWithCancelCtx(iterator, cancelCtx)
+	return wrapIterWithCancelCtx(ctx, iterator, cancelCtx)
 }
 
 func (a *flowAgent) Resume(ctx context.Context, info *ResumeInfo, opts ...AgentRunOption) *AsyncIterator[*AgentEvent] {
@@ -416,7 +416,7 @@ func (a *flowAgent) Resume(ctx context.Context, info *ResumeInfo, opts ...AgentR
 				ctx = withCancelContext(ctx, cancelCtx)
 				filteredOpts := filterCancelOption(filterCallbackHandlersForNestedAgents(agentName, opts))
 				aIter := ra.Resume(ctx, info, filteredOpts...)
-				aIter = wrapIterWithCancelCtx(aIter, cancelCtx)
+				aIter = wrapIterWithCancelCtx(ctx, aIter, cancelCtx)
 				return wrapIterWithOnEnd(ctx, aIter)
 			}
 
@@ -424,7 +424,7 @@ func (a *flowAgent) Resume(ctx context.Context, info *ResumeInfo, opts ...AgentR
 
 			iterator, generator := NewAsyncIteratorPair[*AgentEvent]()
 			go a.run(withCancelContext(ctx, cancelCtx), withCancelContext(ctxForSubAgents, cancelCtx), getRunCtx(ctxForSubAgents), aIter, generator, filterCancelOption(opts)...)
-			return wrapIterWithCancelCtx(iterator, cancelCtx)
+			return wrapIterWithCancelCtx(ctx, iterator, cancelCtx)
 		}
 
 		if cancelCtx != nil {
@@ -448,7 +448,7 @@ func (a *flowAgent) Resume(ctx context.Context, info *ResumeInfo, opts ...AgentR
 			if ra, ok := a.Agent.(ResumableAgent); ok {
 				ctx = withCancelContext(ctx, cancelCtx)
 				innerIter := ra.Resume(ctx, info, filterCancelOption(opts)...)
-				return wrapIterWithCancelCtx(wrapIterWithOnEnd(ctx, innerIter), cancelCtx)
+				return wrapIterWithCancelCtx(ctx, wrapIterWithOnEnd(ctx, innerIter), cancelCtx)
 			}
 			return wrapIterWithOnEnd(ctx, genErrorIter(fmt.Errorf(
 				"failed to resume agent: agent '%s' (type %T) has no sub-agents and does not implement ResumableAgent interface. "+
@@ -465,7 +465,7 @@ func (a *flowAgent) Resume(ctx context.Context, info *ResumeInfo, opts ...AgentR
 	childCancelCtx := deriveCheckpointAwareSubAgentCancelContext(ctxForSubAgents, filteredOpts)
 	childOpts := appendCancelContextOption(filteredOpts, childCancelCtx)
 	innerIter := subAgent.Resume(ctxForSubAgents, info, childOpts...)
-	return wrapIterWithCancelCtx(wrapIterWithOnEnd(ctx, innerIter), cancelCtx)
+	return wrapIterWithCancelCtx(ctx, wrapIterWithOnEnd(ctx, innerIter), cancelCtx)
 }
 
 // DeterministicTransferConfig is the configuration for AgentWithDeterministicTransferTo.
@@ -504,7 +504,13 @@ func (a *flowAgent) run(
 
 	var lastAction *AgentAction
 	for {
-		event, ok := aIter.Next()
+		event, ok, waitErr := nextOwnedAgentEvent(ctx, aIter)
+		if waitErr != nil {
+			errEvent := &AgentEvent{Err: waitErr}
+			cbGen.Send(copyTypedAgentEvent(errEvent))
+			generator.Send(errEvent)
+			return
+		}
 		if !ok {
 			break
 		}
@@ -576,7 +582,11 @@ func (a *flowAgent) run(
 		childOpts := appendCancelContextOption(opts, childCancelCtx)
 		subAIter := agentToRun.Run(ctxForSubAgents, nil /*subagents get input from runCtx*/, childOpts...)
 		for {
-			subEvent, ok_ := subAIter.Next()
+			subEvent, ok_, waitErr := nextOwnedAgentEvent(ctxForSubAgents, subAIter)
+			if waitErr != nil {
+				generator.Send(&AgentEvent{Err: waitErr})
+				return
+			}
 			if !ok_ {
 				break
 			}
@@ -611,7 +621,13 @@ func wrapIterWithOnEnd(ctx context.Context, iter *AsyncIterator[*AgentEvent]) *A
 			outGen.Close()
 		}()
 		for {
-			event, ok := iter.Next()
+			event, ok, waitErr := nextOwnedAgentEvent(ctx, iter)
+			if waitErr != nil {
+				errEvent := &AgentEvent{Err: waitErr}
+				cbGen.Send(copyTypedAgentEvent(errEvent))
+				outGen.Send(errEvent)
+				return
+			}
 			if !ok {
 				break
 			}
@@ -679,7 +695,7 @@ func (a *typedFlowAgent[M]) Run(ctx context.Context, input *TypedAgentInput[M], 
 
 	go a.run(withCancelContext(ctx, cancelCtx), withCancelContext(ctxForSubAgents, cancelCtx), runCtx, aIter, generator, filterCancelOption(opts)...)
 
-	return wrapIterWithCancelCtx(iterator, cancelCtx)
+	return wrapIterWithCancelCtx(ctx, iterator, cancelCtx)
 }
 
 func (a *typedFlowAgent[M]) Resume(ctx context.Context, info *ResumeInfo, opts ...AgentRunOption) *AsyncIterator[*TypedAgentEvent[M]] {
@@ -703,7 +719,7 @@ func (a *typedFlowAgent[M]) Resume(ctx context.Context, info *ResumeInfo, opts .
 
 			iterator, generator := NewAsyncIteratorPair[*TypedAgentEvent[M]]()
 			go a.run(withCancelContext(ctx, cancelCtx), withCancelContext(ctxForSubAgents, cancelCtx), getRunCtx(ctxForSubAgents), aIter, generator, filterCancelOption(opts)...)
-			return wrapIterWithCancelCtx(iterator, cancelCtx)
+			return wrapIterWithCancelCtx(ctx, iterator, cancelCtx)
 		}
 
 		if cancelCtx != nil {
@@ -724,7 +740,7 @@ func (a *typedFlowAgent[M]) Resume(ctx context.Context, info *ResumeInfo, opts .
 	if ra, ok := a.TypedAgent.(TypedResumableAgent[M]); ok {
 		ctx = withCancelContext(ctx, cancelCtx)
 		innerIter := ra.Resume(ctx, info, filterCancelOption(opts)...)
-		return wrapIterWithCancelCtx(typedWrapIterWithOnEnd(ctx, innerIter), cancelCtx)
+		return wrapIterWithCancelCtx(ctx, typedWrapIterWithOnEnd(ctx, innerIter), cancelCtx)
 	}
 	return typedErrorIterWithOnEnd[M](ctx, fmt.Errorf(
 		"failed to resume agent: agent '%s' (type %T) does not implement ResumableAgent interface. "+
@@ -755,7 +771,13 @@ func (a *typedFlowAgent[M]) run(
 	}()
 
 	for {
-		event, ok := aIter.Next()
+		event, ok, waitErr := nextOwnedAgentEvent(ctx, aIter)
+		if waitErr != nil {
+			errEvent := &TypedAgentEvent[M]{Err: waitErr}
+			agenticCbGen.Send(any(copyTypedAgentEvent(errEvent)).(*TypedAgentEvent[*schema.AgenticMessage]))
+			generator.Send(errEvent)
+			return
+		}
 		if !ok {
 			break
 		}
@@ -797,7 +819,13 @@ func wrapAgenticIterWithOnEnd(ctx context.Context, iter *AsyncIterator[*TypedAge
 			outGen.Close()
 		}()
 		for {
-			event, ok := iter.Next()
+			event, ok, waitErr := nextOwnedAgentEvent(ctx, iter)
+			if waitErr != nil {
+				errEvent := &TypedAgentEvent[*schema.AgenticMessage]{Err: waitErr}
+				cbGen.Send(copyTypedAgentEvent(errEvent))
+				outGen.Send(errEvent)
+				return
+			}
 			if !ok {
 				break
 			}

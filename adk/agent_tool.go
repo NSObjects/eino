@@ -151,6 +151,32 @@ func (at *typedAgentTool[M]) Info(ctx context.Context) (*schema.ToolInfo, error)
 	}, nil
 }
 
+// agentToolWaitContextKey identifies the invocation context, not a derived
+// ADK cancellation context. Derived abort-only scopes may cancel on normal
+// completion; that must not discard the invocation's terminal events.
+type agentToolWaitContextKey struct{}
+
+func withAgentToolWaitContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, agentToolWaitContextKey{}, ctx)
+}
+
+// nextOwnedAgentEvent limits cancellable forwarding to nested AgentTool
+// invocations. The forwarding layer owns its input iterator and may abandon
+// it when that invocation ends, without changing normal Runner semantics.
+func nextOwnedAgentEvent[M MessageType](ctx context.Context, iter *AsyncIterator[*TypedAgentEvent[M]]) (*TypedAgentEvent[M], bool, error) {
+	waitCtx, _ := ctx.Value(agentToolWaitContextKey{}).(context.Context)
+	if waitCtx == nil {
+		event, ok := iter.Next()
+		return event, ok, nil
+	}
+	event, ok := iter.NextWithContext(waitCtx)
+	if !ok && waitCtx.Err() != nil {
+		iter.ch.Abandon(closeRetainedOutput[M])
+		return nil, false, waitCtx.Err()
+	}
+	return event, ok, nil
+}
+
 func (at *typedAgentTool[M]) InvokableRun(ctx context.Context, argumentsInJSON string, opts ...tool.Option) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", fmt.Errorf("agent tool context done: %w", err)
@@ -159,6 +185,7 @@ func (at *typedAgentTool[M]) InvokableRun(ctx context.Context, argumentsInJSON s
 		cancelCtx.markCheckpointAwareDescendant()
 	}
 
+	ctx = withAgentToolWaitContext(ctx)
 	gen, enableStreaming := getEmitGeneratorAndEnableStreaming[M](opts)
 	var ms *bridgeStore
 	var iter *AsyncIterator[*TypedAgentEvent[M]]

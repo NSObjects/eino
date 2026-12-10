@@ -1461,3 +1461,81 @@ func TestAgentTool_InvokableRun_ContextCancelWhileWaitingForEvents(t *testing.T)
 		t.Fatal("AgentTool did not return after context cancellation")
 	}
 }
+
+type lateStreamAgentToolTestAgent struct {
+	started chan struct{}
+	release chan struct{}
+	closed  chan bool
+}
+
+func (a *lateStreamAgentToolTestAgent) Name(context.Context) string        { return "late" }
+func (a *lateStreamAgentToolTestAgent) Description(context.Context) string { return "late" }
+func (a *lateStreamAgentToolTestAgent) Run(context.Context, *AgentInput, ...AgentRunOption) *AsyncIterator[*AgentEvent] {
+	iter, gen := NewAsyncIteratorPair[*AgentEvent]()
+	go func() {
+		defer gen.Close()
+		close(a.started)
+		<-a.release
+		// An unbuffered send waits for cleanup rather than assuming Runner
+		// EOF means every upstream forwarding goroutine has already stopped.
+		r, w := schema.Pipe[Message](0)
+		defer w.Close()
+		gen.Send(&AgentEvent{Output: &AgentOutput{MessageOutput: &MessageVariant{
+			IsStreaming: true, MessageStream: r,
+		}}})
+		a.closed <- w.Send(schema.AssistantMessage("late", nil), nil)
+	}()
+	return iter
+}
+
+func TestAgentToolNestedRunnerContextCancellationReleasesLateStream(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	agent := &lateStreamAgentToolTestAgent{
+		started: make(chan struct{}), release: make(chan struct{}), closed: make(chan bool, 1),
+	}
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(agent.release) })
+	runner := newTypedInvokableAgentToolRunner[Message](agent, newBridgeStore(), false)
+	cancelOpt, _ := WithCancel()
+	iter := runner.Run(withAgentToolWaitContext(ctx), []Message{schema.UserMessage("q")}, cancelOpt)
+	select {
+	case <-agent.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("nested agent did not start")
+	}
+	cancel()
+
+	// Observe Runner EOF independently of AgentTool returning. The custom
+	// producer has not reached EOF, so only the forwarding layer can finish.
+	deadline, stop := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stop()
+	event, ok := iter.NextWithContext(deadline)
+	require.True(t, ok)
+	require.ErrorIs(t, event.Err, context.Canceled)
+	_, ok = iter.NextWithContext(deadline)
+	require.False(t, ok)
+	require.NoError(t, deadline.Err())
+
+	releaseOnce.Do(func() { close(agent.release) })
+	select {
+	case closed := <-agent.closed:
+		require.True(t, closed, "late stream was not released by the abandoned input queue")
+	case <-time.After(3 * time.Second):
+		t.Fatal("producer did not finish")
+	}
+}
+
+func TestNextOwnedAgentEventUsesInvocationContext(t *testing.T) {
+	invocation, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	derived, stop := context.WithCancel(withAgentToolWaitContext(invocation))
+	stop()
+	iter, gen := NewAsyncIteratorPair[*AgentEvent]()
+	gen.Send(&AgentEvent{})
+	gen.Close()
+	event, ok, err := nextOwnedAgentEvent(derived, iter)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NotNil(t, event)
+}

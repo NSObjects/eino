@@ -284,7 +284,11 @@ func typedRunnerHandleIterImpl[M MessageType](enableStreaming bool, store CheckP
 		legacyData      any
 	)
 	for {
-		event, ok := aIter.Next()
+		event, ok, waitErr := nextOwnedAgentEvent(ctx, aIter)
+		if waitErr != nil {
+			gen.Send(&TypedAgentEvent[M]{Err: waitErr})
+			return
+		}
 		if !ok {
 			break
 		}
